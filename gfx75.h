@@ -34,24 +34,18 @@ static bool allocAltPlane()
 
 enum { CB = 0, CW = 1, CR = 2, CG = 3 };   // black, paper, red, 50% dither grey
 
-// Dry pass: a page can be rendered purely to pull its glyphs into the cache.
-// Nothing touches the frame, so the picture on the glass stays intact.
-bool gDry = false;
-
 // Whole-canvas vertical shift. The page header draws with -gDy compensation, so
 // its text stays where it was while every page body moves up to use the space.
 int gDy = -16;
 
 inline void canvasClear(int c)
 {
-  if (gDry) return;
   memset(gPlane, (c == CW) ? 0xFF : 0x00, sizeof(planeBW));
   if (gPlane == planeBW) memset(planeRD, 0xFF, sizeof(planeRD));   // inverted on write -> no red
 }
 
 static inline void setPx(int x, int y, int c)
 {
-  if (gDry) return;
   y += gDy;
   if ((unsigned)x >= (unsigned)SCR_W || (unsigned)y >= (unsigned)SCR_H) return;
   size_t i = (size_t)y * ROW_B + (x >> 3);

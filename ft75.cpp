@@ -45,9 +45,6 @@ struct PBlock { uint32_t tag; uint32_t used; uint32_t len; uint8_t data[PC_SIZE]
 
 static PBlock*  pcBlk = nullptr;
 static uint32_t pcTick = 0;
-static uint32_t gSdReads = 0;
-static uint32_t gSdFails = 0;
-unsigned long ftSdFails() { return gSdFails; }
 static File     gFile[2];
 static bool     gFileOpen[2] = {false, false};
 static bool   (*gSdReboot)() = nullptr;
@@ -81,13 +78,11 @@ static bool loadBlock(int fileId, uint32_t idx)
         lru->tag = tag;
         lru->len = (uint32_t)total;
         lru->used = ++pcTick;
-        gSdReads++;
         return true;
       }
     }
     delay(3);
   }
-  gSdFails++;
   return false;
 }
 
@@ -256,9 +251,6 @@ struct GC {
 
 static GC*      gCache = nullptr;
 static uint32_t gTick = 0;
-static uint32_t gHit = 0, gMiss = 0;
-
-void ftStats(uint32_t* hit, uint32_t* miss, uint32_t* sd) { *hit = gHit; *miss = gMiss; *sd = gSdReads; }
 
 static bool cacheInit()
 {
@@ -323,13 +315,11 @@ static GC* cacheGet(uint32_t cp, int px, bool bold)
   for (int i = 0; i < GC_N; i++) {
     if (gCache[i].used && gCache[i].cp == cp && gCache[i].px == (uint8_t)px && gCache[i].bold == b) {
       gCache[i].used = ++gTick;
-      gHit++;
       return &gCache[i];
     }
     if (!gCache[i].pinned && (!lru || gCache[i].used < lru->used)) lru = &gCache[i];
   }
   if (!lru) return nullptr;                       // 全被 pin 住
-  gMiss++;
 
   memset(lru->bits, 0, sizeof(lru->bits));
   if (!loadSlot(cp, px, bold)) { lru->used = 0; lru->cp = 0; return nullptr; }

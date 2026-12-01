@@ -21,8 +21,4 @@ void ftDraw(int x, int yBase, const char* s, int px, int color,
 void ftInkBox(const char* s, int px, int x, int yTop, int* bl, int* bt, int* br, int* bb,
               bool bold = false);
 
-// 统计：缓存命中/未命中/SD 读次数
-void ftStats(uint32_t* hit, uint32_t* miss, uint32_t* sdReads);
-unsigned long ftSdFails();   // 分页读取失败的次数（排查 SD 稳定性）
-
 
