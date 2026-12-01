@@ -238,7 +238,7 @@ void pageCalendar(const Env& e)
   const float X0 = 16, X1 = 784, cw = (X1 - X0) / 7.0f;
   static const char* wkd[7] = {"一", "二", "三", "四", "五", "六", "日"};
   for (int i = 0; i < 7; i++)
-    drawText((int)(X0 + cw * (i + 0.5f)), 60, wkd[i], F20, CB, 1);   // 墨迹 63..78，正好卡在 50 / 94 两条线中间
+    drawText((int)(X0 + cw * (i + 0.5f)), 69, wkd[i], F20, CB, 1);   // 墨迹 56..73，50 / 78 之间上 6 下 5
   hLine(X0, X1, 94, CB, 1);
 
   int firstW = weekdayOf(y, m, 1);           // Sunday = 0 -> shift to Monday-first
@@ -259,7 +259,7 @@ void pageCalendar(const Env& e)
     snprintf(nb, sizeof(nb), "%d", day);
     int tw = textWidth(nb, F38B);
     int nx = cx - tw / 2;
-    if (today) fillRect(nx - 12, oy - 4, tw + 24, 64, CB);
+    if (today) fillRect(nx - 14, oy - 4, tw + 28, 64, CB);   // 左右各多留 2 px，"廿三" 不贴块边
     drawText(nx, oy, nb, F38B, today ? CW : CB);
 
     LunarDay L;
