@@ -1,0 +1,372 @@
+// GDEY075Z08 7.5" tri-colour panel, standalone: the six-page PC carousel now
+// runs entirely on the ESP32-S3 (WiFi + NTP + free data sources + local rendering),
+// with the same page order, the same layout and the same refresh recipe:
+// white b/w flush -> page draw, 60 s partial refresh of the clock window only,
+// and one tri-colour white flush at the start of every round.
+#include <WiFi.h>
+#include <time.h>
+#include <esp_partition.h>
+
+#include "config75.h"
+#include "gfx75.h"
+#include "panel75.h"
+#include "net75.h"
+#include "lunar.h"
+#include "fest_solar.h"
+#include "pages75.h"
+#include "sd75.h"
+#include "bootmsg.h"
+
+static const int PAGE_COUNT = 6;
+static const uint32_t WEATHER_TTL = 600000;
+static const char* PAGE_NAMES[PAGE_COUNT] = {"weather", "calendar", "market", "countdown", "daily", "global"};
+
+static WxData wx;
+static MktTile mktTiles[6];
+static int tileN = 6;
+static NewsRow news[9];
+static int newsN = 0;
+static const char* newsSrc = "暂无来源";
+static String quote;
+static Almanac alm;                 // 当日黄历，一天一拉
+static uint32_t lastWx = 0;
+static int page = 0;
+static bool skipWait = false;
+
+// Clock window the PC refreshed every minute: x 656..784, y 0..58.
+static const int CLK_X = 656, CLK_Y = 0, CLK_W = 128, CLK_H = 58;
+
+// ---------------------------------------------------------------- watchdog
+// A blocked TLS socket or a never-deasserting BUSY can freeze the loop forever;
+// gBeat stops moving then, and this task restarts the board instead of leaving
+// a dead screen. 90 s covers the worst normal case (25 s tri-colour flush +
+// 28 s network budget).
+static const uint32_t WD_STALL_SECS = 90;
+static void wdTask(void*)
+{
+  uint32_t last = 0, stall = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    if (gBeat != last) { last = gBeat; stall = 0; }
+    else {
+      stall += 2;
+      if (stall >= WD_STALL_SECS) {
+        Serial.printf("WATCHDOG: loop stalled %lus, restarting\n", (unsigned long)stall);
+        Serial.flush();
+        delay(20);
+        esp_restart();
+      }
+    }
+  }
+}
+
+static uint32_t blackPixels()
+{
+  uint32_t n = 0;
+  for (size_t i = 0; i < sizeof(planeBW); i++) n += 8 - __builtin_popcount((unsigned)planeBW[i]);
+  return n;
+}
+
+// 首屏文字是烤进固件的一张小位图（bootmsg.h，微软雅黑 30 px），
+// 不经过 SD 也不经过 FreeType：卡没插、字库没开，这句“正在连接网络”照样出。
+static void bootMsg(int cx, int topY)
+{
+  int x0 = cx - BOOT_MSG_W / 2;
+  for (int r = 0; r < BOOT_MSG_H; r++)
+    for (int cb = 0; cb < BOOT_MSG_RB; cb++) {
+      uint8_t v = pgm_read_byte(&BOOT_MSG_BM[r * BOOT_MSG_RB + cb]);
+      if (!v) continue;
+      for (int b = 0; b < 8; b++)
+        if (v & (0x80 >> b)) {
+          int xx = cb * 8 + b;
+          if (xx < BOOT_MSG_W) setPx(x0 + xx, topY + r, CB);
+        }
+    }
+}
+
+static void splash()
+{
+  canvasClear(CW);
+  bootMsg(400, 200);
+  Serial.printf("splash ink=%lu %dx%d\n", (unsigned long)blackPixels(), BOOT_MSG_W, BOOT_MSG_H);
+  panelShowBW();
+}
+
+static void pollSerial()
+{
+  while (Serial.available()) {
+    int c = Serial.read();
+    if (c == 'n' || c == 'N') skipWait = true;
+    else if (c == 'p') {                      // p<n>: jump to page n for a frame dump
+      int v = Serial.parseInt();
+      if (v >= 1 && v <= PAGE_COUNT) { page = v - 1; skipWait = true; }
+    }
+    else if (c == 'R' || c == 'r') { prefs.clear(); delay(200); ESP.restart(); }
+    else if (c == 'B' || c == 'b') sdDumpLog();        // print /boot.log and .1
+    else if (c == 'M' || c == 'm') {                    // toggle "always live" for the market tiles
+      gForceLive = !gForceLive;
+      Serial.printf("forceLive=%d\n", (int)gForceLive);
+    }
+    else if (c == 'K' || c == 'k') sdFillLog();        // force a log rotation
+    else if (c == 'F' || c == 'f') fontFetch();        // pull /fonts/all.bin over HTTP
+    else if (c == 'P') fontPush();                     // PC pushes /fonts/all.bin in
+    else if (c == 'L') fontLoadSerial();                // serial load of /fonts/all.bin
+    else if (c == 'U') sdUploadFile();                  // generic file load over serial
+    else if (c == 'V' || c == 'v') sdBench();          // 1 MB write + read bench
+    else if (c == 'D' || c == 'd') {
+      Serial.printf("PAGE %s ink=%lu\nBEGIN\n", PAGE_NAMES[page], (unsigned long)blackPixels());
+      for (int y = 0; y < SCR_H; y++) {
+        for (int i = 0; i < ROW_B; i++) Serial.printf("%02x", planeBW[y * ROW_B + i]);
+        Serial.print('\n');
+      }
+      Serial.println("END");
+    }
+  }
+}
+
+static bool fetchWeatherRetry()
+{
+  for (int i = 0; i < 3; i++) {
+    if (fetchWeather(wx)) return true;
+    Serial.printf("weather retry %d\n", i + 1);
+    delay(2000);
+  }
+  return false;
+}
+
+// Only the clock box is re-rendered, then pushed as a partial refresh (1.5-2 s).
+// The wipe must stop above the header rule (now at y = HDR_RULE), otherwise every
+// minute tick erases a 128 px gap in the line; the rule is re-struck as a guard.
+static const int HDR_RULE = 50;
+
+static void clockTick(const struct tm& t)
+{
+  int wipeH = HDR_RULE - CLK_Y;               // 0..49, rule row untouched
+  fillRect(CLK_X, CLK_Y - gDy, CLK_W, wipeH, CW);
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+  drawText(784, 2 - gDy, buf, N46, CB, 2);
+  hLine(CLK_X, 784, HDR_RULE - gDy, CB, 1);   // re-strike the missing piece
+
+  panelShowClock(CLK_X, CLK_Y, CLK_W, CLK_H);
+}
+
+static void drawPage(Env& e)
+{
+  switch (page) {
+    case 0: pageWeather(e); break;
+    case 1: pageCalendar(e); break;
+    case 2: pageMarket(e); break;
+    case 3: pageCountdown(e); break;
+    case 4: pageDaily(e); break;
+    case 5: pageGlobal(e); break;
+  }
+}
+
+// Page N is already on the glass.  Walk the drawing code for page N+1 with the
+// pixel writes suppressed, so every glyph it needs is pulled off the card and
+// parked in the PSRAM cache before the carousel actually gets there -- the swap
+// itself then costs no SD traffic at all.
+static void prefetchNext(Env& src)
+{
+  Env e = src;
+  int saved = page;
+  int nxt = (saved + 1) % PAGE_COUNT;
+  uint32_t h0 = 0, m0 = 0, s0 = 0, h1 = 0, m1 = 0, s1 = 0;
+  ftStats(&h0, &m0, &s0);
+  uint32_t t0 = millis();
+  page = nxt;
+  gDry = true;
+  drawPage(e);
+  gDry = false;
+  page = saved;
+  uint32_t dt = millis() - t0;
+  ftStats(&h1, &m1, &s1);
+  Serial.printf("prefetch %s %lums hit=%lu new=%lu sdread=%lu fail=%lu\n", PAGE_NAMES[nxt],
+                (unsigned long)dt, (unsigned long)(h1 - h0), (unsigned long)(m1 - m0),
+                (unsigned long)(s1 - s0), ftSdFails());
+}
+
+// White b/w flush first, so every page starts from clean paper like the PC did.
+static void wipeWhite()
+{
+  panelWipeWhite();
+}
+
+static void enterPage(Env& e)
+{
+  time_t tt = time(nullptr);
+  localtime_r(&tt, &e.now);
+  netBudget(page == 2 ? 40000 : 28000);   // 六格要打 6 个接口，市场页给 40 s
+  beat();
+
+  if (page == 0 && (millis() - lastWx > WEATHER_TTL || !wx.ok)) {
+    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+    fetchWeatherRetry();
+    lastWx = millis();
+    e.wx = &wx;
+  }
+  if (page == 1) {
+    // 黄历已撤掉：不再拉 cn.apihz.cn 的宜/忌
+  }
+  if (page == 2) {
+    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+    marketTilesRefresh(mktTiles, tileN, e.now);      // 六格：分时 / 30 日 K
+  }
+  if (page == 4) {
+    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+    fetchQuote(quote);
+  }
+  if (page == 5) {
+    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+    fetchNews(news, newsN, newsSrc);
+  }
+  netBudgetClear();
+  beat();
+}
+
+static void appTask(void*);
+static void ftBootTask(void*);
+volatile bool ftBootDone = false;
+void setup()
+{
+  Serial.begin(115200);
+  delay(200);
+  Serial.println("\nGDEY075Z08 standalone 800x480");
+  sdBoot();                       // HW-203 on HSPI, 40 MHz (needed before /config.json)
+  ftSetPutPixel(setPx);           // FreeType 的落点就是画布
+  // CFF 解析吃栈，ftInit 单独开一个大栈任务跑完再继续（loopTask 只有 8 KB）
+  xTaskCreatePinnedToCore(ftBootTask, "ftinit", 40960, nullptr, 1, nullptr, 1);
+  while (!ftBootDone) delay(10);
+  cfgLoad();
+  cfgFromSd();                    // /config.json overrides NVS when present
+  gQuoteOk = quoteDrawable;       // reject verse whose glyphs aren't baked
+  xTaskCreatePinnedToCore(wdTask, "wd", 3072, nullptr, 1, nullptr, 0);
+  beat();
+
+  const esp_partition_t* ap = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                                      ESP_PARTITION_SUBTYPE_ANY, NULL);
+  if (ap) Serial.printf("app %u / %u B\n", (unsigned)ESP.getSketchSize(), (unsigned)ap->size);
+
+  panelBegin();
+  canvasClear(CW);
+  panelShowColor();                 // start from clean paper
+  splash();
+
+  if (!wifiJoin(25)) {
+    canvasClear(CW);
+    drawText(400, 170, "WiFi 连接失败", F34, CB, 1);
+    drawText(400, 230, "请检查热点名与密码", F22, CB, 1);
+    panelShowBW();
+    // stay here and keep retrying; sending 'R' over USB clears the stored config
+    while (true) {
+      delay(30000);
+      pollSerial();
+      if (wifiJoin(15)) break;
+    }
+  }
+  clockSync();
+  sdBootLog();                    // dated boot record, needs the RTC
+
+  // round start: tri-colour white flush, exactly like the PC daemon's round clear
+  canvasClear(CW);
+  Serial.printf("setup color flush, ink=%lu\n", (unsigned long)blackPixels());
+  panelShowColor();
+  Serial.printf("after color flush ink=%lu\n", (unsigned long)blackPixels());
+  lastWx = 0;
+  page = 0;
+  xTaskCreatePinnedToCore(appTask, "apploop", 40960, nullptr, 1, nullptr, 1);
+}
+
+static void appLoop()
+{
+  Env e;
+  e.wx = &wx;
+  e.mkt = nullptr; e.mktN = 0;
+  e.tiles = mktTiles; e.tileN = tileN;
+  e.news = news; e.newsN = newsN; e.newsSrc = newsSrc;
+  e.quote = quote;
+  e.alm = &alm;
+
+  enterPage(e);
+  e.newsN = newsN;
+  e.newsSrc = newsSrc;
+  e.quote = quote;
+
+  wipeWhite();
+  uint32_t tDraw = millis();
+  drawPage(e);
+  tDraw = millis() - tDraw;
+  uint32_t t0 = millis();
+  Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
+  panelShowBW();
+  Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
+  Serial.printf("page=%s draw=%lums push=%lums ink=%lu t=%lus\n", PAGE_NAMES[page], (unsigned long)tDraw, (unsigned long)(millis() - t0), (unsigned long)blackPixels(), (unsigned long)(millis() / 1000));
+  sdLogPage(PAGE_NAMES[page], millis() - t0, blackPixels());
+  prefetchNext(e);                 // next page's glyphs -> cache, while we idle
+
+  // hold the page, refreshing only the clock box every 60 s
+  int secs = cfg.turn;
+  bool jumped = false;
+  for (int s = 0; s < secs; s++) {
+    delay(1000);
+    beat();
+    pollSerial();
+    if (skipWait) { skipWait = false; jumped = true; break; }
+    if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);
+    if (s % 60 == 59) {
+      time_t tt = time(nullptr);
+      struct tm now;
+      localtime_r(&tt, &now);
+      clockTick(now);
+      beat();
+    }
+  }
+
+  if (!jumped) {                 // a jump already selected the page to show next
+    page++;
+    if (page >= PAGE_COUNT) {
+      page = 0;
+      // round end: one tri-colour white flush to erase the accumulated ghosting
+      canvasClear(CW);
+      panelShowColor();
+      beat();
+    }
+  }
+  beat();
+}
+
+static void ftBootTask(void*)
+{
+  ftSetSdReboot(sdBoot);
+  ftInit();
+  ftBootDone = true;
+  vTaskDelete(nullptr);
+}
+
+// 渲染跑在自己的任务里：CFF 光栅化比 TrueType 吃栈，默认 8 KB 的 loopTask 会踩栈保护
+static void appTask(void*)
+{
+  for (;;) appLoop();
+}
+
+void loop()
+{
+  vTaskDelay(pdMS_TO_TICKS(50));
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

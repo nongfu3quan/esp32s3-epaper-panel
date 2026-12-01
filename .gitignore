@@ -1,0 +1,27 @@
+# build caches / artifacts
+build_local/
+build*/
+*.o
+*.bin
+*.elf
+*.a
+*.map
+
+# logs
+*.log
+build.err
+up_q.log
+
+# editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
+
+# local leftovers
+*.bak*
+*.orig
+probe.cmd
+probe_cmd.txt
+
+# vendor demo bitmaps from the Good Display sample package
+images/
