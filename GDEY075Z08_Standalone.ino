@@ -109,6 +109,10 @@ static void pollSerial()
     }
     else if (c == 'K' || c == 'k') sdFillLog();        // force a log rotation
     else if (c == 'F' || c == 'f') fontFetch();        // pull /fonts/all.bin over HTTP
+    else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
+      int v = Serial.parseInt();
+      if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
+    }
     else if (c == 'P') fontPush();                     // PC pushes /fonts/all.bin in
     else if (c == 'L') fontLoadSerial();                // serial load of /fonts/all.bin
     else if (c == 'U') sdUploadFile();                  // generic file load over serial
@@ -342,12 +346,10 @@ static void appLoop()
     beat();
   }
 
-  prefetchPage(e);                      // 屏幕停在这一页时，把下一页整张画好
-  beat();
-
-  // hold the page, refreshing only the clock box every 60 s
+  // 屏幕停在这一页：刷时钟，并在翻页前 60 s 才开始烤下一页（数据新、又不占翻页时间）
+  const int PRE_LEAD = 60;
   int secs = cfg.turn;
-  bool jumped = false;
+  bool jumped = false, preDone = false;
   for (int s = 0; s < secs; s++) {
     delay(1000);
     beat();
@@ -361,7 +363,14 @@ static void appLoop()
       clockTick(now);
       beat();
     }
+    int remain = secs - s - 1;                 // 这一秒过完还剩几秒
+    if (!preDone && remain <= PRE_LEAD) {      // 到点：把下一页整张画进 planeAlt
+      prefetchPage(e);
+      preDone = true;
+      beat();
+    }
   }
+  if (!jumped && !preDone) prefetchPage(e);    // turn 比 60 s 还短时的兜底
 
   if (!jumped) {                 // a jump already selected the page to show next
     page++;
