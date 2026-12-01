@@ -189,7 +189,7 @@ void pageWeather(const Env& e)
     snprintf(buf, sizeof(buf), "%d°/%d°", (int)lroundf(w.day[i].hi), (int)lroundf(w.day[i].lo));
     // drop the spaces around "/" so the biggest face still fits the 110 px cell
     static const Fnt* const tf[6] = {&F38B, &F34B, &F30, &F26S, &F22, &F16};
-    static const int ty[6] = {390, 394, 398, 402, 406, 412};
+    static const int ty[6] = {408, 412, 416, 420, 424, 430};   // 图标底 399 / 降水 446，温度落在两者中间
     for (int k = 0; k < 6; k++) {
       int tw = textWidth(buf, *tf[k]);
       if (tw <= (int)cellw - 6 || k == 5) {
@@ -238,7 +238,7 @@ void pageCalendar(const Env& e)
   const float X0 = 16, X1 = 784, cw = (X1 - X0) / 7.0f;
   static const char* wkd[7] = {"一", "二", "三", "四", "五", "六", "日"};
   for (int i = 0; i < 7; i++)
-    drawText((int)(X0 + cw * (i + 0.5f)), 65, wkd[i], F20, CB, 1);
+    drawText((int)(X0 + cw * (i + 0.5f)), 60, wkd[i], F20, CB, 1);   // 墨迹 63..78，正好卡在 50 / 94 两条线中间
   hLine(X0, X1, 94, CB, 1);
 
   int firstW = weekdayOf(y, m, 1);           // Sunday = 0 -> shift to Monday-first
@@ -384,12 +384,12 @@ void pageMarket(const Env& e)
 
     if (up) fillRect(x0, y0, CWd, 22, CB);           // 通栏黑条，不留白缝
     int fg = up ? CW : CB;
-    drawText(x0 + 8, y0 - 2, t.name, L15B, fg);        // 墨迹 y0+1..y0+15，条内上下各 1–2 px
+    drawText(x0 + 8, y0 + 2, t.name, L15B, fg);       // 墨迹 y0+5..y0+19，条内上下各留 3–5 px
 
     char b[24];
     if (t.price > 0) snprintf(b, sizeof(b), "%.*f", t.dec, t.price);
     else snprintf(b, sizeof(b), "—");
-    drawText(x0 + CWd - 8, y0 - 3, b, F20, fg, 2);      // 墨迹 y0+1..y0+15
+    drawText(x0 + CWd - 8, y0 + 1, b, F20, fg, 2);      // 与左侧名称同基线，离上边框 4–6 px
 
     int cx0 = x0 + 8, cx1 = x0 + CWd - 8, cy0 = y0 + 30, cy1 = y0 + CHt - 32;
     if (t.isK && t.kn > 2) tileCandles(cx0, cy0, cx1, cy1, t);

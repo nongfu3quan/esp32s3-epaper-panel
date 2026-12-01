@@ -210,8 +210,8 @@ int drawText(int x, int y, const char* s, const Fnt& f, int color, int align = 0
   int w = ftTextWidth(s, f.px, f.bold != 0);
   if (align == 1) x -= w / 2;
   else if (align == 2) x -= w;
-  ftDraw(x, y + 3 + ftCapTop(f.px, f.bold != 0), s, f.px, color, 0, f.bold != 0,
-         f.grey != 0 && f.px >= 22);      // 20 px 以下的"灰"改用实心，棋盘抖动会把细笔画打碎
+  // 灰档一律按实心墨画：棋盘抖动在 1bpp 上就是"发虚"，细笔画直接碎掉
+  ftDraw(x, y + 3 + ftCapTop(f.px, f.bold != 0), s, f.px, color, 0, f.bold != 0, false);
   return w;
 }
 
