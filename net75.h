@@ -220,10 +220,9 @@ bool fetchNews(NewsRow* rows, int& n, const char*& src)
 }
 
 // ---------------------------------------------------------------- daily quote
-// Primary source is 今日诗词 (a random couplet, changes every request); the old
-// aa1 time-slot line and a tiny local set stay as fallbacks so the page never
-// comes up empty.  One poem is kept per wall-clock hour: the page is redrawn on
-// every carousel lap, and swapping the verse each lap looked like flicker.
+// 上午(slot 1) / 下午(slot 3) 走 apihz 随机一言，不带关键词；
+// 清晨 / 正午 / 傍晚 / 夜间走关键词版，关键词按当时时段。
+// 顺序：卡上缓存(同日同时段) -> apihz -> 卡上时段 txt -> 今日诗词 -> aa1 -> 内置五句。
 static const char* LOCAL_QUOTES[] = {
   "慢慢来，比较快。",
   "把每一天过成自己想要的样子。",
@@ -232,43 +231,138 @@ static const char* LOCAL_QUOTES[] = {
   "心静了，路就宽了。",
 };
 
+// 关键词已按 UTF-8 百分号编码写死，设备上不做编码
+static const char* APIHZ_WORDS[6] = {
+  "%E6%B8%85%E6%99%A8",   // 清晨
+  "",                      // 上午 —— 随机版
+  "%E4%B8%AD%E5%8D%88",   // 中午
+  "",                      // 下午 —— 随机版
+  "%E9%BB%84%E6%98%8F",   // 黄昏
+  "%E6%B7%B1%E5%A4%9C"    // 深夜
+};
+
+static int utf8Len(const char* s)
+{
+  int n = 0;
+  for (const char* p = s; p && *p; n++) {
+    uint8_t c = (uint8_t)*p;
+    p += (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
+  }
+  return n;
+}
+
 // Set by the .ino to quoteDrawable(): fetched verse is only accepted when the
 // baked fonts can draw every one of its characters.
 bool (*gQuoteOk)(const char*) = nullptr;
 
-// Defined in sd75.h: /sd/quotes/<slot>.txt picks a sentence by time of day.
+// Defined in sd75.h: /sd/quotes/<slot>.txt + /sd/quotes/cache.txt
 int quoteSlot(int hour);
 bool sdQuote(int slot, String& out);
+bool quoteCacheGet(int slot, int stamp, String& msg, String& src);
+void quoteCachePut(int slot, int stamp, const String& msg, const String& src);
+void quoteCacheQueue(int slot, int stamp, const String& msg, const String& src);
+void quoteCacheFlush();
 
-bool fetchQuote(String& out)
+// 语录库里的多行长诗、大段散文先压平：换行直接丢掉，长过 44 字就不要
+static void flatCopy(String& dst, const char* s)
 {
+  dst = "";
+  for (const char* p = s; *p; p++) {
+    if (*p == '\r' || *p == '\n') continue;
+    dst += *p;
+  }
+}
+
+static bool fetchYiyanOnce(int slot, String& out, String& src)
+{
+  if (!cfg.apihz_id[0] || !cfg.apihz_key[0]) return false;
+  const char* words = APIHZ_WORDS[slot];
+  String url = String("https://cn.apihz.cn/api/yiyan/") + (words[0] ? "ssapi.php" : "api.php");
+  url += "?id=";  url += cfg.apihz_id;
+  url += "&key="; url += cfg.apihz_key;
+  if (words[0]) { url += "&words="; url += words; }
   String body;
+  if (!httpGet(url.c_str(), body, nullptr, 10000)) { Serial.println("quote[api] http fail"); return false; }
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) { Serial.println("quote[api] json fail"); return false; }
+  int code = doc["code"] | -1;
+  if (code != 200) { Serial.printf("quote[api] code=%d %s\n", code, (const char*)(doc["msg"] | "?")); return false; }
+  const char* m  = doc["msg"] | "";
+  const char* ly = doc["ly"]  | "";
+  if (!m || !*m) return false;
+  String clean;
+  flatCopy(clean, m);
+  if (!clean.length()) return false;
+  if (utf8Len(clean.c_str()) > 44) { Serial.printf("quote[api] too long(%.16s)\n", clean.c_str()); return false; }
+  if (gQuoteOk && !gQuoteOk(clean.c_str())) { Serial.printf("quote[api] reject glyph %.16s\n", clean.c_str()); return false; }
+  out = clean;
+  flatCopy(src, ly);
+  return true;
+}
+
+// 关键词时段优先要带出处的条目：第一次没 ly 就再抽两次，仍没有就用第一句
+static bool fetchYiyan(int slot, String& out, String& src)
+{
+  bool kw = APIHZ_WORDS[slot][0] != 0;
+  String best, bestSrc;
+  for (int i = 0; i < (kw ? 2 : 1); i++) {
+    String m, l;
+    if (!fetchYiyanOnce(slot, m, l)) continue;
+    if (!best.length()) { best = m; bestSrc = l; }
+    if (l.length()) { best = m; bestSrc = l; break; }
+  }
+  if (!best.length()) return false;
+  out = best;
+  src = bestSrc;
+  return true;
+}
+
+static int gQuoteSlot = -1;
+void quoteForget() { gQuoteSlot = -1; }
+
+bool fetchQuote(String& out, String* srcOut = nullptr)
+{
   struct tm tmv;
   time_t nowSec = time(nullptr);
   localtime_r(&nowSec, &tmv);
   int slot = quoteSlot(tmv.tm_hour);
-  static int qSlot = -1;
-  if (qSlot == slot && out.length()) return true;
+  if (gQuoteSlot == slot && out.length()) return true;
+
+  int stamp = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
+  String src;
+
+  if (quoteCacheGet(slot, stamp, out, src)) {          // 同一天同一时段只取一次
+    gQuoteSlot = slot;
+    if (srcOut) *srcOut = src;
+    Serial.printf("quote[cache] %s\n", out.c_str());
+    return true;
+  }
+
+  bool got = fetchYiyan(slot, out, src);
+  if (got) {
+    quoteCacheQueue(slot, stamp, out, src);
+    gQuoteSlot = slot;
+    if (srcOut) *srcOut = src;
+    Serial.printf("quote[api%s] %s\n", src.length() ? "+ly" : "", out.c_str());
+    return true;
+  }
 
   if (sdQuote(slot, out)) {
-    qSlot = slot;
+    gQuoteSlot = slot;
+    if (srcOut) *srcOut = "";
     Serial.printf("quote[sd] %s\n", out.c_str());
     return true;
   }
 
-  bool got = false;
+  String body;
   for (int attempt = 0; attempt < 3 && !got; attempt++) {
     if (!httpGet("https://v2.jinrishici.com/one.json", body, nullptr, 9000)) break;
     JsonDocument doc;
     if (deserializeJson(doc, body)) continue;
     const char* c = doc["data"]["content"] | (const char*)"";
     if (!c || !*c || strlen(c) >= 160) continue;
-    if (gQuoteOk && !gQuoteOk(c)) {
-      Serial.printf("quote: reject (missing glyph) %s\n", c);
-      continue;
-    }
-    out = c;
-    got = true;
+    if (gQuoteOk && !gQuoteOk(c)) continue;
+    out = c; got = true;
   }
   if (!got && httpGet("https://v.api.aa1.cn/api/time-tx/index.php", body, nullptr, 8000)) {
     JsonDocument doc;
@@ -278,7 +372,8 @@ bool fetchQuote(String& out)
     }
   }
   if (!got) out = LOCAL_QUOTES[random(0, 5)];
-  qSlot = slot;
+  gQuoteSlot = slot;
+  if (srcOut) *srcOut = "";
   Serial.printf("quote[%s] %s\n", got ? "net" : "local", out.c_str());
   return got;
 }

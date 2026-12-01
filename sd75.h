@@ -94,7 +94,8 @@ static const char* QT_FILE[6] = {
 
 int quoteSlot(int hour)
 {
-  if (hour >= 5 && hour < 9) return 0;
+  if (hour < 5) return 5;                    // 凌晨并进夜间，别被下面的 hour<12 吞掉
+  if (hour < 9) return 0;
   if (hour < 12) return 1;
   if (hour < 14) return 2;
   if (hour < 17) return 3;
@@ -211,3 +212,83 @@ void sdFillLog()
 }
 
 
+// ---------------------------------------------------------------------------
+// /sd/quotes/cache.txt -- 接口取回来的句子，一行一条 "yyyymmdd|slot|msg|src"
+// 同一天同一时段只取一次：翻页循环、重启、预渲染都不会再打接口。
+// 只留最近 8 条，文件封顶几十字节一行。
+// ---------------------------------------------------------------------------
+bool quoteCacheGet(int slot, int stamp, String& msg, String& src)
+{
+  if (!sdOk) return false;
+  File f = SD.open("/quotes/cache.txt", FILE_READ);
+  if (!f) return false;
+  String all;
+  while (f.available()) all += (char)f.read();
+  f.close();
+  int start = 0;
+  while (start < (int)all.length()) {
+    int end = all.indexOf('\n', start);
+    if (end < 0) end = all.length();
+    String line = all.substring(start, end);
+    int p1 = line.indexOf('|'), p2 = line.indexOf('|', p1 + 1), p3 = line.indexOf('|', p2 + 1);
+    if (p1 > 0 && p2 > p1 && p3 > p2) {
+      if (line.substring(0, p1).toInt() == stamp && line.substring(p1 + 1, p2).toInt() == slot) {
+        msg = line.substring(p2 + 1, p3);
+        src = line.substring(p3 + 1);
+        return msg.length() > 0;
+      }
+    }
+    start = end + 1;
+  }
+  return false;
+}
+
+void quoteCachePut(int slot, int stamp, const String& msg, const String& src)
+{
+  if (!sdOk || !msg.length()) return;
+  String all;
+  if (SD.exists("/quotes/cache.txt")) {
+    File f = SD.open("/quotes/cache.txt", FILE_READ);
+    if (f) { while (f.available()) all += (char)f.read(); f.close(); }
+  }
+  String keep;
+  int start = 0, lines = 0;
+  while (start < (int)all.length() && lines < 8) {
+    int end = all.indexOf('\n', start);
+    if (end < 0) end = all.length();
+    String line = all.substring(start, end);
+    int p1 = line.indexOf('|'), p2 = line.indexOf('|', p1 + 1);
+    if (p1 > 0 && p2 > p1) {
+      int s = line.substring(0, p1).toInt(), sl = line.substring(p1 + 1, p2).toInt();
+      if (!(s == stamp && sl == slot)) { keep += line; keep += '\n'; lines++; }
+    }
+    start = end + 1;
+  }
+  char head[32];
+  snprintf(head, sizeof(head), "%d|%d|", stamp, slot);
+  keep += head; keep += msg; keep += '|'; keep += src; keep += '\n';
+  SD.remove("/quotes/cache.txt");
+  File w = SD.open("/quotes/cache.txt", FILE_WRITE);
+  if (!w) { Serial.println("sd: quote cache write FAIL"); return; }
+  w.write((const uint8_t*)keep.c_str(), keep.length());
+  w.close();
+  Serial.printf("sd: quote cache %d|%d saved\n", stamp, slot);
+}
+
+
+// 写卡会打断正在进行的字形读盘（HW SPI 共用），所以缓存不立刻落盘：
+// 先排队，等这一页推完屏再写。
+static int    gQCStamp = 0, gQCSlot = -1;
+static String gQCMsg, gQCSrc;
+
+void quoteCacheQueue(int slot, int stamp, const String& msg, const String& src)
+{
+  gQCStamp = stamp; gQCSlot = slot; gQCMsg = msg; gQCSrc = src;
+}
+
+void quoteCacheFlush()
+{
+  if (gQCSlot < 0 || !gQCMsg.length()) return;
+  quoteCachePut(gQCSlot, gQCStamp, gQCMsg, gQCSrc);
+  gQCSlot = -1; gQCMsg = ""; gQCSrc = "";
+}

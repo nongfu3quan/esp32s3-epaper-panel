@@ -5,6 +5,14 @@
 #include <SD.h>
 #include <ArduinoJson.h>
 
+#if __has_include("secret75.h")
+#include "secret75.h"      // 本机私钥，不进仓库；没有就当没配
+#endif
+#ifndef APIHZ_ID
+#define APIHZ_ID  ""
+#define APIHZ_KEY ""
+#endif
+
 struct Cfg {
   char  ssid[33] = "YOUR_SSID";
   char  pass[64] = "YOUR_PASSWORD";
@@ -12,6 +20,8 @@ struct Cfg {
   float lat = 39.94f;
   float lon = 119.60f;
   uint16_t turn = 180;              // seconds per page
+  char  apihz_id[16]  = APIHZ_ID;   // apihz.cn 用户 ID / KEY，空 = 不联网取句
+  char  apihz_key[40] = APIHZ_KEY;
 };
 
 Cfg cfg;
@@ -56,8 +66,10 @@ static void cfgFromSd()
   if (!doc["lat"].isNull()) cfg.lat = doc["lat"].as<float>();
   if (!doc["lon"].isNull()) cfg.lon = doc["lon"].as<float>();
   if (!doc["turn"].isNull()) cfg.turn = doc["turn"].as<uint16_t>();
+  if (doc["apihz_id"].is<const char*>()) snprintf(cfg.apihz_id, sizeof(cfg.apihz_id), "%s", doc["apihz_id"].as<const char*>());
+  if (doc["apihz_key"].is<const char*>()) snprintf(cfg.apihz_key, sizeof(cfg.apihz_key), "%s", doc["apihz_key"].as<const char*>());
   if (cfg.turn < 10) cfg.turn = 10;
-  Serial.printf("cfg: /config.json applied ssid=%s city=%s turn=%u\n",
-                cfg.ssid, cfg.city, (unsigned)cfg.turn);
+  Serial.printf("cfg: /config.json applied ssid=%s city=%s turn=%u apihz=%s\n",
+                cfg.ssid, cfg.city, (unsigned)cfg.turn, cfg.apihz_id[0] ? "on" : "off");
 }
 

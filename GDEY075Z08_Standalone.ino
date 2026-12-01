@@ -27,7 +27,7 @@ static int tileN = 6;
 static NewsRow news[9];
 static int newsN = 0;
 static const char* newsSrc = "暂无来源";
-static String quote;
+static String quote, quoteSrc;
 static uint32_t lastWx = 0;
 static int page = 0;
 static bool skipWait = false;
@@ -107,6 +107,11 @@ static void pollSerial()
       Serial.printf("forceLive=%d\n", (int)gForceLive);
     }
     else if (c == 'K' || c == 'k') sdFillLog();        // force a log rotation
+    else if (c == 'Q' || c == 'q') {                   // 清金句缓存；下次进金句页重新取（不在串口线程里拉网）
+      if (SD.exists("/quotes/cache.txt")) SD.remove("/quotes/cache.txt");
+      quoteForget();
+      Serial.println("quote: cache cleared");
+    }
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
       if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
@@ -196,7 +201,7 @@ static void prefetchPage(Env& src)
   enterPage(e);                                  // 网络（天气 / 六格 / 新闻）在这一步先花掉
   e.newsN = newsN;
   e.newsSrc = newsSrc;
-  e.quote = quote;
+  e.quote = quote; e.quoteSrc = quoteSrc;
   gPlane = planeAlt;
   canvasClear(CW);
   drawPage(e);
@@ -236,7 +241,7 @@ static void enterPage(Env& e)
   }
   if (page == 4) {
     if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
-    fetchQuote(quote);
+    fetchQuote(quote, &quoteSrc);
   }
   if (page == 5) {
     if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
@@ -305,7 +310,7 @@ static void appLoop()
   e.wx = &wx;
   e.tiles = mktTiles; e.tileN = tileN;
   e.news = news; e.newsN = newsN; e.newsSrc = newsSrc;
-  e.quote = quote;
+  e.quote = quote; e.quoteSrc = quoteSrc;
 
   bool pre = usePrefetched();          // 有现成的就只拷平面，联网和排版都省了
   if (!pre) {
@@ -313,7 +318,7 @@ static void appLoop()
     enterPage(e);
     e.newsN = newsN;
     e.newsSrc = newsSrc;
-    e.quote = quote;
+    e.quote = quote; e.quoteSrc = quoteSrc;
     Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
     wipeWhite();
   }
@@ -321,6 +326,7 @@ static void appLoop()
   uint32_t tDraw = millis();
   if (!pre) drawPage(e);
   tDraw = millis() - tDraw;
+  quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
   uint32_t t0 = millis();
   Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
   panelShowBW();

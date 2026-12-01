@@ -271,6 +271,24 @@ static uint32_t utf8Next(const char*& p)
   return v;
 }
 
+// 字体读盘失败后的自愈：重挂 SD、作废 4 KB 块缓存、重开两个字体文件。
+// FT 那边的流对象不动，size 对得上就继续用。
+static bool fontRecover()
+{
+  if (!gSdReboot || !gSdReboot()) return false;
+  if (pcBlk) for (int i = 0; i < PC_BLOCKS; i++) { pcBlk[i].used = 0; pcBlk[i].tag = 0; }
+  for (int i = 0; i < 2; i++) {
+    if (!gFontPath[i]) continue;
+    if (gFileOpen[i]) gFile[i].close();
+    gFile[i] = SD.open(gFontPath[i], FILE_READ);
+    if (!gFile[i]) { gFileOpen[i] = false; Serial.printf("ft: reopen %s FAIL\n", gFontPath[i]); return false; }
+    gFileOpen[i] = true;
+    uint32_t sz = (uint32_t)gFile[i].size();
+    if (sz > 10000) gStream[i].size = sz;
+  }
+  return true;
+}
+
 static bool loadSlot(uint32_t cp, int px, bool bold)
 {
   FT_Face f = gFace[faceIdx(bold)];
@@ -285,7 +303,15 @@ static bool loadSlot(uint32_t cp, int px, bool bold)
   if (!gid) return false;
   FT_Int32 flags = FT_LOAD_NO_HINTING | FT_LOAD_RENDER | FT_LOAD_NO_BITMAP;
   if (!gGrayRender) flags |= FT_LOAD_TARGET_MONO;
-  if (FT_Load_Glyph(f, gid, flags)) return false;
+  if (FT_Load_Glyph(f, gid, flags)) {
+    // 读盘被打断（WiFi/写卡之后常见）会让整个字悄悄丢掉：重挂 SD + 重开文件再取一次
+    Serial.printf("ft: glyph U+%04X px=%d load FAIL -> recover\n", (unsigned)cp, px);
+    if (!fontRecover()) return false;
+    lastPx[fi] = -1;
+    if (FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px)) return false;
+    lastPx[fi] = px;
+    if (FT_Load_Glyph(f, gid, flags)) { Serial.println("ft: recover FAIL"); return false; }
+  }
   uint8_t m = f->glyph->bitmap.pixel_mode;
   return m == FT_PIXEL_MODE_MONO || m == FT_PIXEL_MODE_GRAY;
 }
@@ -310,14 +336,18 @@ static GC* cacheGet(uint32_t cp, int px, bool bold)
   if (!cacheInit()) return nullptr;
   uint8_t b = (uint8_t)(bold && gBold ? 1 : 0);
   GC* lru = nullptr;
+  GC* oldPin = nullptr;
   for (int i = 0; i < GC_N; i++) {
     if (gCache[i].used && gCache[i].cp == cp && gCache[i].px == (uint8_t)px && gCache[i].bold == b) {
       gCache[i].used = ++gTick;
       return &gCache[i];
     }
     if (!gCache[i].pinned && (!lru || gCache[i].used < lru->used)) lru = &gCache[i];
+    if (gCache[i].pinned && (!oldPin || gCache[i].used < oldPin->used)) oldPin = &gCache[i];
   }
-  if (!lru) return nullptr;                       // 全被 pin 住
+  // 槽位全被 pin 住时不能再直接放弃：挑最老的 pin 换掉，否则整页新字全丢
+  if (!lru) lru = oldPin;
+  if (!lru) return nullptr;
 
   memset(lru->bits, 0, sizeof(lru->bits));
   if (!loadSlot(cp, px, bold)) { lru->used = 0; lru->cp = 0; return nullptr; }
@@ -330,7 +360,7 @@ static GC* cacheGet(uint32_t cp, int px, bool bold)
   lru->xoff = (int16_t)f->glyph->bitmap_left;
   lru->ytop = (int16_t)f->glyph->bitmap_top;
   lru->used = ++gTick;
-  lru->pinned = (px >= 36) ? 1 : 0;               // 时钟/大数字常驻，不挤局刷
+  lru->pinned = (px >= 96) ? 1 : 0;               // 只钉住 122/232 的倒计时大数字；48 号标题不钉，钉满会把新字挤掉
   int w = bm->width, h = bm->rows;
   if (w > GC_MAXW || h > GC_MAXH) { lru->w = lru->h = 0; return lru; }
   lru->w = (uint8_t)w;

@@ -12,6 +12,7 @@ struct Env {
   NewsRow* news; int newsN;
   const char* newsSrc;
   String quote;
+  String quoteSrc;         // 关键词版接口给的出处，空则不画
 };
 
 
@@ -629,7 +630,9 @@ void pageDaily(const Env& e)
   int ns = splitSegs(e.quote.c_str(), segs, 8);
   if (ns == 0) return;
 
-  const int areaTop = 84, areaBot = 462, maxW = 740;
+  const int areaTop = 84, maxW = 740;
+  const bool hasSrc = e.quoteSrc.length() > 0;
+  const int areaBot = hasSrc ? 432 : 462;        // 有出处时正文区压 30 px
   char lines[5][64];
   int nl = 0, fs = 64, lh = 89, ink = 62, topOff = 15;
 
@@ -659,11 +662,19 @@ void pageDaily(const Env& e)
   }
 
   const Fnt* f = (fs == 64) ? &F64 : (fs == 56) ? &F56 : (fs == 52) ? &F52 : (fs == 48) ? &F48B : &F34;
+  Serial.printf("daily: ns=%d nl=%d fs=%d q=[%s] src=[%s]\n", ns, nl, fs,
+                e.quote.c_str(), e.quoteSrc.c_str());
   int total = (nl - 1) * lh + ink;
   int y = areaTop + (areaBot - areaTop - total) / 2 - topOff;
   for (int i = 0; i < nl; i++) {
     drawText(400, y, lines[i], *f, CB, 1);
     y += lh;
+  }
+  if (hasSrc) {                                  // 出处紧跟在正文下面，不甩到屏幕底
+    int sy = y + 6;
+    if (sy > 448) sy = 448;
+    if (sy < 96) sy = 96;
+    drawText(400, sy, e.quoteSrc.c_str(), F16, CB, 1);
   }
 }
 
