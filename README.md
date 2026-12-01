@@ -30,6 +30,14 @@
 5. 每日金句
 6. 全球热点
 
+实机抓帧（`preview/`）：
+
+| 天气 | 日历 | 市场 |
+| --- | --- | --- |
+| ![](preview/device_weather.png) | ![](preview/device_calendar.png) | ![](preview/device_market.png) |
+
+字体文件（微软雅黑）不随仓库分发，需自行从系统字体拷到 `SD:/fonts/msyh.ttc` 与 `SD:/fonts/msyhbd.ttc`；也可以换成思源黑体等开源字体，但 CFF(OTF) 只能出灰度位图再二值化，速度和细笔画表现都会差一些。
+
 ## 编译
 
 需要 ESP32 Arduino core 与预编译的 FreeType 库（`FreeTypeXS3`，`libfreetype.a` 放 `src/esp32s3/`）。
