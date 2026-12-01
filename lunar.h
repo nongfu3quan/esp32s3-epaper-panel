@@ -78,56 +78,9 @@ static void lunarDayCn(uint8_t d, char* out, size_t n)
   else              snprintf(out, n, "廿%s", NUM[d % 10 - 1]);
 }
 
-static int lunarYearOf(int y, int m, const LunarDay& L)
-{
-  // January / early February before the lunar new year still belongs to the
-  // previous 干支 year.
-  if (m <= 2 && L.lm >= 11) return y - 1;
-  return y;
-}
 
-static const char* ganziYear(int ly)
-{
-  int k = ((ly - 4) % 60 + 60) % 60;
-  return GANZI_NAMES + 6 * k;   // 2 CJK chars at 3 bytes each
-}
 
-static const char* zodiacOf(int ly)
-{
-  int k = ((ly - 4) % 12 + 12) % 12;
-  return SHENGXIAO + 3 * k;
-}
 
-static void ganziDay(int y, int m, int d, char* out, size_t n)
-{
-  int32_t jdn = daysFromCivil(y, m, d) + 2440588;
-  int k = (int)(((jdn - (int32_t)GANZI_EPOCH) % 60 + 60) % 60);
-  snprintf(out, n, "%.6s", GANZI_NAMES + 6 * k);
-}
 
-// Holiday first, then the solar term -- the same order the PC used (legal
-// holidays, then the other ones, then todaySolarTerms).
-static bool lunarLabel(int y, int m, int d, const LunarDay& L, char* out, size_t n, bool& red)
-{
-  (void)y; (void)m; (void)d;
-  uint8_t fi = pgm_read_byte(&FEST_TAB[L.idx]);
-  if (fi) {
-    snprintf(out, n, "%s", FEST_NAMES[fi - 1]);
-    red = true;
-    return true;
-  }
-  if (L.term) {
-    snprintf(out, n, "%s", TERM_NAMES[L.term]);
-    red = true;
-    return true;
-  }
-  red = false;
-  if (L.ld == 1) {
-    snprintf(out, n, "%s%s", L.leap ? "闰" : "", MONTH_CN[L.lm - 1]);
-  } else {
-    lunarDayCn(L.ld, out, n);
-  }
-  return true;
-}
 
 

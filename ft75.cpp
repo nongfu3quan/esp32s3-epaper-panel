@@ -147,8 +147,6 @@ static void streamClose(FT_Stream) { }
 static const char* kFontR[] = {"/fonts/msyh.ttc", "/fonts/ui.ttc"};
 static const char* kFontB[] = {"/fonts/msyhbd.ttc"};
 
-bool ftReady() { return gOk; }
-bool ftHasBold() { return gBold; }
 
 static bool openFace(int id, const char* const* names, int n)
 {

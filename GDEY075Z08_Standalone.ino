@@ -28,7 +28,6 @@ static NewsRow news[9];
 static int newsN = 0;
 static const char* newsSrc = "暂无来源";
 static String quote;
-static Almanac alm;                 // 当日黄历，一天一拉
 static uint32_t lastWx = 0;
 static int page = 0;
 static bool skipWait = false;
@@ -108,15 +107,10 @@ static void pollSerial()
       Serial.printf("forceLive=%d\n", (int)gForceLive);
     }
     else if (c == 'K' || c == 'k') sdFillLog();        // force a log rotation
-    else if (c == 'F' || c == 'f') fontFetch();        // pull /fonts/all.bin over HTTP
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
       if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
     }
-    else if (c == 'P') fontPush();                     // PC pushes /fonts/all.bin in
-    else if (c == 'L') fontLoadSerial();                // serial load of /fonts/all.bin
-    else if (c == 'U') sdUploadFile();                  // generic file load over serial
-    else if (c == 'V' || c == 'v') sdBench();          // 1 MB write + read bench
     else if (c == 'D' || c == 'd') {
       Serial.printf("PAGE %s ink=%lu\nBEGIN\n", PAGE_NAMES[page], (unsigned long)blackPixels());
       for (int y = 0; y < SCR_H; y++) {
@@ -309,11 +303,9 @@ static void appLoop()
 {
   Env e;
   e.wx = &wx;
-  e.mkt = nullptr; e.mktN = 0;
   e.tiles = mktTiles; e.tileN = tileN;
   e.news = news; e.newsN = newsN; e.newsSrc = newsSrc;
   e.quote = quote;
-  e.alm = &alm;
 
   bool pre = usePrefetched();          // 有现成的就只拷平面，联网和排版都省了
   if (!pre) {

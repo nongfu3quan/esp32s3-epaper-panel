@@ -8,40 +8,12 @@
 struct Env {
   struct tm now;
   WxData* wx;
-  MktRow* mkt; int mktN;
   MktTile* tiles; int tileN;
   NewsRow* news; int newsN;
   const char* newsSrc;
   String quote;
-  Almanac* alm;
 };
 
-// ---------------------------------------------------------------- helpers
-static int numFmt(char* out, size_t n, float v, int dec)
-{
-  char raw[32];
-  snprintf(raw, sizeof(raw), "%.*f", dec, v);
-  const char* p = raw;
-  char* q = out;
-  char* end = out + n - 1;
-  if (*p == '-') { *q++ = '-'; p++; }
-  int len = (int)strlen(p), frac = 0;
-  if (dec > 0) {
-    const char* dot = strchr(p, '.');
-    if (dot) { len = (int)(dot - p); frac = dec; }
-  }
-  for (int i = 0; i < len && q < end; i++) {
-    if (i && (len - i) % 3 == 0) *q++ = ',';
-    *q++ = p[i];
-  }
-  if (frac) {
-    const char* dot = strchr(p, '.');
-    if (dot && q < end) *q++ = '.';
-    for (int i = 1; i <= frac && dot && dot[i] && q < end; i++) *q++ = dot[i];
-  }
-  *q = 0;
-  return (int)(q - out);
-}
 
 static const char* WEEK_CN7[7] = {"日", "一", "二", "三", "四", "五", "六"};
 static const char* WEEK_CH = "日一二三四五六";
@@ -572,36 +544,6 @@ static bool isBreak(char c)
   return c && strchr(P, c) != nullptr;
 }
 
-static int wrapQuote(const char* s, char lines[][48], int maxLines, int maxW, const Fnt& f)
-{
-  int n = 0;
-  const char* p = s;
-  while (*p == ' ') p++;
-  while (*p && n < maxLines) {
-    char seg[48] = {0};
-    int len = 0;
-    while (*p && !isBreak(*p) && len < 47 && textWidth(seg, f) < maxW) {
-      // UTF-8 aware append
-      unsigned char c = (unsigned char)*p;
-      int bytes = (c < 0x80) ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
-      char tmp[50];
-      snprintf(tmp, sizeof(tmp), "%s", seg);
-      int l = (int)strlen(tmp);
-      if (l + bytes >= 48) break;
-      memcpy(tmp + l, p, bytes);
-      tmp[l + bytes] = 0;
-      if (textWidth(tmp, f) > maxW) break;
-      snprintf(seg, sizeof(seg), "%s", tmp);
-      p += bytes;
-      len += bytes;
-    }
-    if (isBreak(*p)) { p++; while (*p == ' ') p++; }
-    if (*p == ' ') { p++; while (*p == ' ') p++; }
-    if (seg[0]) snprintf(lines[n++], 48, "%s", seg);
-    else if (*p) { p++; }         // stray punctuation: drop it, keep going
-  }
-  return n;
-}
 
 // split at punctuation like the PC: the punctuation itself is dropped, segments
 // are what gets one line each

@@ -7,8 +7,6 @@ void ftSetPutPixel(PutPixelFn fn);
 void ftSetSdReboot(bool (*fn)());   // SD 读坏块时由上层重挂载      // 由 .ino 在 setup 里绑定 setPx
 
 bool ftInit();                          // /fonts/shs-r.otf(+ shs-b.otf)，回退 ui.ttc/ttf
-bool ftReady();
-bool ftHasBold();                       // Bold face 是否真的打开成功
 int  ftTextWidth(const char* s, int px, bool bold = false);
 int  ftCapTop(int px, bool bold = false);   // 'H' 顶到基线距离，用来对齐墨迹位置
 bool ftHasGlyph(uint32_t cp);

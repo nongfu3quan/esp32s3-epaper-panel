@@ -91,12 +91,6 @@ void lineSeg(int x0, int y0, int x1, int y1, int c, int t = 1)
   }
 }
 
-void disc(int cx, int cy, int r, int c)
-{
-  for (int y = -r; y <= r; y++)
-    for (int x = -r; x <= r; x++)
-      if (x * x + y * y <= r * r) setPx(cx + x, cy + y, c);
-}
 
 // Ring (annulus): used for the big weather degree mark, whose font glyph is
 // only a tiny dot at any size.
@@ -110,20 +104,6 @@ void ring(int cx, int cy, int ro, int ri, int c)
     }
 }
 
-void roundRect(int x, int y, int w, int h, int r, int c)
-{
-  if (r * 2 > h) r = h / 2;
-  if (r * 2 > w) r = w / 2;
-  for (int j = 0; j < h; j++) {
-    int dy = (j < r) ? r - 1 - j : (j >= h - r) ? j - (h - r) : -1;
-    int dx = r;
-    if (dy >= 0) {
-      int v = r * r - dy * dy;
-      dx = (int)(sqrt((double)(v > 0 ? v : 0)));
-    }
-    fillRect(x + r - dx, y + j, w - 2 * (r - dx), 1, c);
-  }
-}
 
 // Icons are baked at two sizes; cx/cy is the centre like Image.paste.
 void pasteIcon(const char* name, int cx, int cy, int size)
@@ -209,11 +189,6 @@ static uint32_t cpDecode(const char*& p)
   return v;
 }
 
-bool hasGlyph(const Fnt& f, uint32_t cp)
-{
-  if (cp < 0x20) return true;
-  return ftHasGlyph(cp);
-}
 
 bool textAllGlyphs(const char* s, const Fnt& f)
 {
