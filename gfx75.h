@@ -3,6 +3,7 @@
 #pragma once
 #include <math.h>
 #include <Arduino.h>
+#include <esp_heap_caps.h>
 
 
 #include "icons75.h"
@@ -17,6 +18,19 @@ static const int ROW_B = SCR_W / 8;              // 100 bytes per row
 
 static uint8_t planeBW[ROW_B * SCR_H];
 static uint8_t planeRD[ROW_B * SCR_H];
+// 预渲染用的第二块 BW 平面。48 KB 放静态会把内部 DRAM 吃光（appTask 的 40 KB 栈就开不出来），
+// 所以放 PSRAM，用完即弃也不回收。
+static uint8_t* planeAlt = nullptr;
+static uint8_t* gPlane = planeBW;          // 当前绘制目标（默认就是屏幕上那块）
+
+static bool allocAltPlane()
+{
+  if (planeAlt) return true;
+  planeAlt = (uint8_t*)heap_caps_malloc(sizeof(planeBW), MALLOC_CAP_SPIRAM);
+  if (!planeAlt) return false;
+  memset(planeAlt, 0xFF, sizeof(planeBW));
+  return true;
+}
 
 enum { CB = 0, CW = 1, CR = 2, CG = 3 };   // black, paper, red, 50% dither grey
 
@@ -31,8 +45,8 @@ int gDy = -16;
 inline void canvasClear(int c)
 {
   if (gDry) return;
-  memset(planeBW, (c == CW) ? 0xFF : 0x00, sizeof(planeBW));
-  memset(planeRD, 0xFF, sizeof(planeRD));   // inverted on write -> no red
+  memset(gPlane, (c == CW) ? 0xFF : 0x00, sizeof(planeBW));
+  if (gPlane == planeBW) memset(planeRD, 0xFF, sizeof(planeRD));   // inverted on write -> no red
 }
 
 static inline void setPx(int x, int y, int c)
@@ -42,10 +56,12 @@ static inline void setPx(int x, int y, int c)
   if ((unsigned)x >= (unsigned)SCR_W || (unsigned)y >= (unsigned)SCR_H) return;
   size_t i = (size_t)y * ROW_B + (x >> 3);
   uint8_t m = 0x80 >> (x & 7);
-  if (c == CB)       { planeBW[i] &= ~m; planeRD[i] &= ~m; }
-  else if (c == CW)  { planeBW[i] |=  m; planeRD[i] &= ~m; }
-  else if (c == CG)  { planeBW[i] &= ~m; }   // PC threshold (th=195) printed grey as solid ink
-  else               { planeBW[i] &= ~m; planeRD[i] |=  m; }
+  uint8_t* pb = gPlane;
+  const bool onScreen = (pb == planeBW);        // 红色平面只跟屏幕那块同步
+  if (c == CB)       { pb[i] &= ~m; if (onScreen) planeRD[i] &= ~m; }
+  else if (c == CW)  { pb[i] |=  m; if (onScreen) planeRD[i] &= ~m; }
+  else if (c == CG)  { pb[i] &= ~m; }   // PC threshold (th=195) printed grey as solid ink
+  else               { pb[i] &= ~m; if (onScreen) planeRD[i] |=  m; }
 }
 
 void fillRect(int x, int y, int w, int h, int c)

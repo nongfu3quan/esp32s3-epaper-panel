@@ -163,28 +163,51 @@ static void drawPage(Env& e)
   }
 }
 
-// Page N is already on the glass.  Walk the drawing code for page N+1 with the
-// pixel writes suppressed, so every glyph it needs is pulled off the card and
-// parked in the PSRAM cache before the carousel actually gets there -- the swap
-// itself then costs no SD traffic at all.
-static void prefetchNext(Env& src)
+// 真正的预渲染：屏幕还停在页 N 的时候，就把页 N+1 的数据拉好、整页画进 planeAlt。
+// 翻页那一刻只剩“白闪 + 拷平面 + 推屏”，不再联网、不再排版、不再取字。
+static int gReadyPage = -1;             // planeAlt 里现成是哪一页
+static uint32_t gReadyAt = 0;
+static const uint32_t PRE_TTL = 900000; // 预渲染帧最多用 15 分钟
+
+static uint32_t inkOf(const uint8_t* p)
 {
+  uint32_t n = 0;
+  for (size_t i = 0; i < sizeof(planeBW); i++) n += 8 - __builtin_popcount((unsigned)p[i]);
+  return n;
+}
+
+static bool usePrefetched()
+{
+  if (gReadyPage != page) return false;
+  if (millis() - gReadyAt > PRE_TTL) return false;
+  wipeWhite();                                  // 玻璃先回纸白，鬼影照旧清
+  memcpy(planeBW, planeAlt, sizeof(planeBW));    // 预渲染好的那张直接搬上来
+  Serial.printf("page=%s from prefetch age=%lus ink=%lu\n", PAGE_NAMES[page],
+                (unsigned long)((millis() - gReadyAt) / 1000), (unsigned long)blackPixels());
+  return true;
+}
+
+static void prefetchPage(Env& src)
+{
+  if (!allocAltPlane()) { Serial.println("prefetch off: no psram plane"); gReadyPage = -1; return; }
   Env e = src;
   int saved = page;
   int nxt = (saved + 1) % PAGE_COUNT;
-  uint32_t h0 = 0, m0 = 0, s0 = 0, h1 = 0, m1 = 0, s1 = 0;
-  ftStats(&h0, &m0, &s0);
   uint32_t t0 = millis();
   page = nxt;
-  gDry = true;
+  enterPage(e);                                  // 网络（天气 / 六格 / 新闻）在这一步先花掉
+  e.newsN = newsN;
+  e.newsSrc = newsSrc;
+  e.quote = quote;
+  gPlane = planeAlt;
+  canvasClear(CW);
   drawPage(e);
-  gDry = false;
+  gPlane = planeBW;
   page = saved;
-  uint32_t dt = millis() - t0;
-  ftStats(&h1, &m1, &s1);
-  Serial.printf("prefetch %s %lums hit=%lu new=%lu sdread=%lu fail=%lu\n", PAGE_NAMES[nxt],
-                (unsigned long)dt, (unsigned long)(h1 - h0), (unsigned long)(m1 - m0),
-                (unsigned long)(s1 - s0), ftSdFails());
+  gReadyPage = nxt;
+  gReadyAt = millis();
+  Serial.printf("prefetch %s %lums ink=%lu\n", PAGE_NAMES[nxt],
+                (unsigned long)(millis() - t0), (unsigned long)inkOf(planeAlt));
 }
 
 // White b/w flush first, so every page starts from clean paper like the PC did.
@@ -288,22 +311,39 @@ static void appLoop()
   e.quote = quote;
   e.alm = &alm;
 
-  enterPage(e);
-  e.newsN = newsN;
-  e.newsSrc = newsSrc;
-  e.quote = quote;
+  bool pre = usePrefetched();          // 有现成的就只拷平面，联网和排版都省了
+  if (!pre) {
+    uint32_t tNet = millis();
+    enterPage(e);
+    e.newsN = newsN;
+    e.newsSrc = newsSrc;
+    e.quote = quote;
+    Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
+    wipeWhite();
+  }
 
-  wipeWhite();
   uint32_t tDraw = millis();
-  drawPage(e);
+  if (!pre) drawPage(e);
   tDraw = millis() - tDraw;
   uint32_t t0 = millis();
   Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
   panelShowBW();
   Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
-  Serial.printf("page=%s draw=%lums push=%lums ink=%lu t=%lus\n", PAGE_NAMES[page], (unsigned long)tDraw, (unsigned long)(millis() - t0), (unsigned long)blackPixels(), (unsigned long)(millis() / 1000));
+  Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus\n", PAGE_NAMES[page],
+                (unsigned long)tDraw, (unsigned long)(millis() - t0), (unsigned long)blackPixels(),
+                (int)pre, (unsigned long)(millis() / 1000));
   sdLogPage(PAGE_NAMES[page], millis() - t0, blackPixels());
-  prefetchNext(e);                 // next page's glyphs -> cache, while we idle
+
+  if (pre) {                            // 预渲染帧的时钟是画它那一刻的，先补一次
+    time_t tt = time(nullptr);
+    struct tm now;
+    localtime_r(&tt, &now);
+    clockTick(now);
+    beat();
+  }
+
+  prefetchPage(e);                      // 屏幕停在这一页时，把下一页整张画好
+  beat();
 
   // hold the page, refreshing only the clock box every 60 s
   int secs = cfg.turn;
