@@ -131,6 +131,10 @@ static void pollSerial()
       ledRainbow((uint16_t)(s * 1000));
       Serial.println("led: rainbow done");
     }
+    else if (c == 'V') {                              // V<n>: 临时改灯的总亮度 0..255（默认 55）
+      int v = Serial.parseInt();
+      if (v >= 0 && v <= 255) { gLedBright = (uint8_t)v; ledStatus(); Serial.printf("led bright=%d\n", v); }
+    }
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
       if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
