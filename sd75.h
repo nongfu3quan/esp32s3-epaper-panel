@@ -10,7 +10,7 @@
 
 #define SD_CS    21
 #define SD_SCK   47
-#define SD_MOSI  48
+#define SD_MOSI  42   // 48 让给板载 WS2812（原 MOSI 在 48，与 RGB 灯同脚）
 #define SD_MISO  14
 #define SD_FREQ  40000000UL
 #define SD_LOG   "/boot.log"

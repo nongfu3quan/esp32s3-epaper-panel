@@ -16,6 +16,7 @@
 #include "pages75.h"
 #include "sd75.h"
 #include "bootmsg.h"
+#include "led75.h"
 
 static const int PAGE_COUNT = 6;
 static const uint32_t WEATHER_TTL = 600000;
@@ -112,6 +113,24 @@ static void pollSerial()
       quoteForget();
       Serial.println("quote: cache cleared");
     }
+    else if (c == 'L') {                              // L<r>,<g>,<b>: 手动定色，例如 L255,0,0
+      int r = Serial.parseInt(), g = Serial.parseInt(), b = Serial.parseInt();
+      gLedManual = true;
+      ledRaw((uint8_t)constrain(r, 0, 255), (uint8_t)constrain(g, 0, 255), (uint8_t)constrain(b, 0, 255));
+      Serial.printf("led=%d,%d,%d (manual)\n", r, g, b);
+    }
+    else if (c == 'l') {                              // l: 交回状态灯（在线绿/断网红）
+      gLedManual = false;
+      ledStatus();
+      Serial.println("led=status");
+    }
+    else if (c == 'G') {                              // G<n>: 彩虹渐变 n 秒（默认 6），20 fps
+      int s = Serial.parseInt();
+      if (s <= 0 || s > 60) s = 6;
+      Serial.printf("led: rainbow %ds\n", s);
+      ledRainbow((uint16_t)(s * 1000));
+      Serial.println("led: rainbow done");
+    }
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
       if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
@@ -144,6 +163,7 @@ static const int HDR_RULE = 50;
 
 static void clockTick(const struct tm& t)
 {
+  gLedPaused = true;                          // 局部刷新也走 SPI，灯停一下
   int wipeH = HDR_RULE - CLK_Y;               // 0..49, rule row untouched
   fillRect(CLK_X, CLK_Y - gDy, CLK_W, wipeH, CW);
   char buf[12];
@@ -152,6 +172,7 @@ static void clockTick(const struct tm& t)
   hLine(CLK_X, 784, HDR_RULE - gDy, CB, 1);   // re-strike the missing piece
 
   panelShowClock(CLK_X, CLK_Y, CLK_W, CLK_H);
+  gLedPaused = false;
 }
 
 static void drawPage(Env& e)
@@ -193,6 +214,7 @@ static bool usePrefetched()
 static void prefetchPage(Env& src)
 {
   if (!allocAltPlane()) { Serial.println("prefetch off: no psram plane"); gReadyPage = -1; return; }
+  gLedPaused = true;                            // 烤下一页要读字库，灯先停
   Env e = src;
   int saved = page;
   int nxt = (saved + 1) % PAGE_COUNT;
@@ -209,6 +231,7 @@ static void prefetchPage(Env& src)
   page = saved;
   gReadyPage = nxt;
   gReadyAt = millis();
+  gLedPaused = false;
   Serial.printf("prefetch %s %lums ink=%lu\n", PAGE_NAMES[nxt],
                 (unsigned long)(millis() - t0), (unsigned long)inkOf(planeAlt));
 }
@@ -279,7 +302,9 @@ void setup()
   panelShowColor();                 // start from clean paper
   splash();
 
+  ledConnecting();                  // 蓝：正在连 WiFi
   if (!wifiJoin(25)) {
+    ledRaw(26, 0, 0);
     canvasClear(CW);
     drawText(400, 170, "WiFi 连接失败", F34, CB, 1);
     drawText(400, 230, "请检查热点名与密码", F22, CB, 1);
@@ -293,6 +318,7 @@ void setup()
   }
   clockSync();
   sdBootLog();                    // dated boot record, needs the RTC
+  ledStatus();                    // 绿：联网正常
 
   // round start: tri-colour white flush, exactly like the PC daemon's round clear
   canvasClear(CW);
@@ -324,6 +350,7 @@ static void appLoop()
   }
 
   uint32_t tDraw = millis();
+  gLedPaused = true;                     // 排版读字 / 写卡 / 推屏期间灯不动，别让 RMT 打断 SPI
   if (!pre) drawPage(e);
   tDraw = millis() - tDraw;
   quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
@@ -335,6 +362,8 @@ static void appLoop()
                 (unsigned long)tDraw, (unsigned long)(millis() - t0), (unsigned long)blackPixels(),
                 (int)pre, (unsigned long)(millis() / 1000));
   sdLogPage(PAGE_NAMES[page], millis() - t0, blackPixels());
+  gLedPaused = false;
+  ledPulseWhite(120);                   // 白闪一下表示这一页推完了
 
   if (pre) {                            // 预渲染帧的时钟是画它那一刻的，先补一次
     time_t tt = time(nullptr);
@@ -399,6 +428,7 @@ static void appTask(void*)
 
 void loop()
 {
+  ledTick();                       // 20 fps 驱动板载 WS2812，非阻塞
   vTaskDelay(pdMS_TO_TICKS(50));
 }
 
