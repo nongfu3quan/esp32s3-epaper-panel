@@ -9,7 +9,8 @@
 | 主控 | ESP32-S3 N16R8（16 MB flash + 8 MB octal PSRAM） |
 | 屏 | GDEY075Z08 / UC8179，800×480，黑白红 |
 | 屏脚 | CS=10 DC=9 RST=8 BUSY=18 SCK=12 MOSI=11 MISO=13 |
-| SD | CS=21 SCK=47 MOSI=48 MISO=14，40 MHz |
+| 板载灯 | WS2812（ESP32-S3-1 集成），数据脚 GPIO48；连网中蓝 / 在线色轮 / 断网红 / 推完一页白闪 120 ms |
+| SD | CS=21 SCK=47 MOSI=42 MISO=14，40 MHz（48 让给板载 WS2812） |
 
 ## 文字渲染
 
