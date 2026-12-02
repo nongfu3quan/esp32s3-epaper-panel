@@ -115,13 +115,11 @@ static void pollSerial()
     }
     else if (c == 'L') {                              // L<r>,<g>,<b>: 手动定色，例如 L255,0,0
       int r = Serial.parseInt(), g = Serial.parseInt(), b = Serial.parseInt();
-      gLedManual = true;
-      ledRaw((uint8_t)constrain(r, 0, 255), (uint8_t)constrain(g, 0, 255), (uint8_t)constrain(b, 0, 255));
+      ledManualColor((uint8_t)constrain(r, 0, 255), (uint8_t)constrain(g, 0, 255), (uint8_t)constrain(b, 0, 255));
       Serial.printf("led=%d,%d,%d (manual)\n", r, g, b);
     }
-    else if (c == 'l') {                              // l: 交回状态灯（在线绿/断网红）
-      gLedManual = false;
-      ledStatus();
+    else if (c == 'l') {                              // l: 交回状态灯（在线色轮/断网红）
+      ledAutoReq();
       Serial.println("led=status");
     }
     else if (c == 'G') {                              // G<n>: 彩虹渐变 n 秒（默认 6），20 fps
@@ -133,7 +131,7 @@ static void pollSerial()
     }
     else if (c == 'V') {                              // V<n>: 临时改灯的总亮度 0..255（默认 55）
       int v = Serial.parseInt();
-      if (v >= 0 && v <= 255) { gLedBright = (uint8_t)v; ledStatus(); Serial.printf("led bright=%d\n", v); }
+      if (v >= 0 && v <= 255) { gLedBright = (uint8_t)v; gLedRefreshReq = true; Serial.printf("led bright=%d\n", v); }
     }
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
@@ -196,6 +194,8 @@ static void drawPage(Env& e)
 static int gReadyPage = -1;             // planeAlt 里现成是哪一页
 static uint32_t gReadyAt = 0;
 static const uint32_t PRE_TTL = 900000; // 预渲染帧最多用 15 分钟
+
+#include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
 
 static uint32_t inkOf(const uint8_t* p)
 {
@@ -322,7 +322,8 @@ void setup()
   }
   clockSync();
   sdBootLog();                    // dated boot record, needs the RTC
-  ledStatus();                    // 绿：联网正常
+  ledStatus();                    // 联网正常：色轮循环
+  webBegin();                     // 网页控制台上线
 
   // round start: tri-colour white flush, exactly like the PC daemon's round clear
   canvasClear(CW);
@@ -336,6 +337,13 @@ void setup()
 
 static void appLoop()
 {
+  if (gQuoteClearReq) {                    // 网页/串口要求清金句缓存：只在 appTask 里动 SD
+    gQuoteClearReq = false;
+    if (SD.exists("/quotes/cache.txt")) SD.remove("/quotes/cache.txt");
+    quoteForget();
+    Serial.println("quote: cache cleared");
+  }
+
   Env e;
   e.wx = &wx;
   e.tiles = mktTiles; e.tileN = tileN;
@@ -368,6 +376,7 @@ static void appLoop()
   sdLogPage(PAGE_NAMES[page], millis() - t0, blackPixels());
   gLedPaused = false;
   ledPulseWhite(120);                   // 白闪一下表示这一页推完了
+  webShotTake();                        // 网页要快照就趁现在（平面已推完，稳定）
 
   if (pre) {                            // 预渲染帧的时钟是画它那一刻的，先补一次
     time_t tt = time(nullptr);
@@ -385,6 +394,7 @@ static void appLoop()
     delay(1000);
     beat();
     pollSerial();
+    webShotTake();
     if (skipWait) { skipWait = false; jumped = true; break; }
     if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);
     if (s % 60 == 59) {
@@ -432,6 +442,7 @@ static void appTask(void*)
 
 void loop()
 {
+  webTick();                       // 网页请求处理，非阻塞
   ledTick();                       // 20 fps 驱动板载 WS2812，非阻塞
   vTaskDelay(pdMS_TO_TICKS(50));
 }

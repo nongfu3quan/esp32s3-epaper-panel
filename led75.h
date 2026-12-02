@@ -82,9 +82,35 @@ static void ledPulseWhite(uint16_t ms)
   gLedPulseEnd = millis() + ms;
 }
 
+// 串口 / 网页要手动定色：只置标志，真正写灯在 ledTick（避免在别的任务里碰 RMT）
+static volatile bool gLedColorPending = false;
+static volatile bool gLedAutoReq = false;
+static volatile bool gLedRefreshReq = false;   // 亮度改了，重发一次当前颜色
+static uint8_t gLedR = 0, gLedG = 0, gLedB = 0;
+
+static void ledManualColor(uint8_t r, uint8_t g, uint8_t b)
+{
+  gLedR = r; gLedG = g; gLedB = b;
+  gLedManual = true;
+  gLedColorPending = true;
+}
+
+static void ledAutoReq()
+{
+  gLedAutoReq = true;
+}
+
 // loop() 每 50 ms 调一次
 static void ledTick()
 {
+  if (gLedAutoReq) { gLedAutoReq = false; gLedManual = false; ledStatus(); return; }
+  if (gLedRefreshReq) {
+    gLedRefreshReq = false;
+    if (gLedManual) gLedColorPending = true;
+    else { gLedMode = LEDM_BOOT; ledStatus(); }
+    return;
+  }
+  if (gLedColorPending) { gLedColorPending = false; ledRaw(gLedR, gLedG, gLedB); return; }
   if (gLedManual || gLedPaused) return;
   uint32_t now = millis();
   if (gLedMode == LEDM_PULSE) {
