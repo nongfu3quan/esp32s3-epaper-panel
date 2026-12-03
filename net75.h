@@ -270,15 +270,23 @@ static const char* LOCAL_QUOTES[] = {
   "心静了，路就宽了。",
 };
 
-// 关键词已按 UTF-8 百分号编码写死，设备上不做编码
-static const char* APIHZ_WORDS[6] = {
-  "%E6%B8%85%E6%99%A8",   // 清晨
-  "",                      // 上午 —— 随机版
-  "%E4%B8%AD%E5%8D%88",   // 中午
-  "",                      // 下午 —— 随机版
-  "%E9%BB%84%E6%98%8F",   // 黄昏
-  "%E6%B7%B1%E5%A4%9C"    // 深夜
-};
+// 关键词按“天”轮换：同一时段换着用近义词，免得天天搜同一个词、出来的句子越来越像。
+// 上午 / 下午 仍是随机版（不带词）。
+static const char* KW_DAWN[]  = {"清晨", "早晨", "黎明", "日出", "晨光", "微光", "天亮"};
+static const char* KW_NOON[]  = {"中午", "正午", "午后", "晌午", "日光", "阳光"};
+static const char* KW_DUSK[]  = {"黄昏", "傍晚", "夕阳", "落日", "暮色", "晚霞"};
+static const char* KW_NIGHT[] = {"深夜", "夜晚", "午夜", "夜色", "月光", "星空", "失眠"};
+
+static const char* kwForSlot(int slot, int yday)
+{
+  switch (slot) {
+    case 0: return KW_DAWN[yday % (int)(sizeof(KW_DAWN) / sizeof(KW_DAWN[0]))];
+    case 2: return KW_NOON[yday % (int)(sizeof(KW_NOON) / sizeof(KW_NOON[0]))];
+    case 4: return KW_DUSK[yday % (int)(sizeof(KW_DUSK) / sizeof(KW_DUSK[0]))];
+    case 5: return KW_NIGHT[yday % (int)(sizeof(KW_NIGHT) / sizeof(KW_NIGHT[0]))];
+    default: return nullptr;                    // 1 上午 / 3 下午：随机版
+  }
+}
 
 static int utf8Len(const char* s)
 {
@@ -292,6 +300,26 @@ static int utf8Len(const char* s)
 
 // Set by the .ino to quoteDrawable(): fetched verse is only accepted when the
 // baked fonts can draw every one of its characters.
+// 链接和 emoji 一律不收：屏上是 1bpp 黑白，emoji 只会缺字，链接更是垃圾
+static bool badQuoteText(const String& s)
+{
+  const char* q = s.c_str();
+  size_t n = s.length();
+  for (size_t i = 0; i + 3 < n; i++)
+    if (!strncmp(q + i, "http", 4) || !strncmp(q + i, "www.", 4)) return true;
+
+  const char* p = q;
+  for (;;) {
+    uint32_t cp = cpDecode(p);
+    if (!cp) break;
+    if (cp >= 0x1F000 && cp <= 0x1FAFF) return true;   // emoji 主体
+    if (cp >= 0x2600 && cp <= 0x27BF) return true;     // 杂项符号 / 装饰符
+    if (cp >= 0x2B00 && cp <= 0x2BFF) return true;     // 箭头、星星
+    if (cp == 0xFE0F || cp == 0x200D) return true;     // 变体选择符 / ZWJ
+  }
+  return false;
+}
+
 bool (*gQuoteOk)(const char*) = nullptr;
 
 // Defined in sd75.h: /sd/quotes/<slot>.txt + /sd/quotes/cache.txt
@@ -315,11 +343,15 @@ static void flatCopy(String& dst, const char* s)
 static bool fetchYiyanOnce(int slot, String& out, String& src)
 {
   if (!cfg.apihz_id[0] || !cfg.apihz_key[0]) return false;
-  const char* words = APIHZ_WORDS[slot];
-  String url = String("https://cn.apihz.cn/api/yiyan/") + (words[0] ? "ssapi.php" : "api.php");
+  struct tm tmv;
+  time_t nowSec = time(nullptr);
+  localtime_r(&nowSec, &tmv);
+  const char* words = kwForSlot(slot, tmv.tm_yday);
+  String url = String("https://cn.apihz.cn/api/yiyan/") + (words ? "ssapi.php" : "api.php");
   url += "?id=";  url += cfg.apihz_id;
   url += "&key="; url += cfg.apihz_key;
-  if (words[0]) { url += "&words="; url += words; }
+  if (words) { url += "&words="; url += urlEnc(words); }
+  Serial.printf("quote[kw] slot=%d word=%s\n", slot, words ? words : "(random)");
   String body;
   if (!httpGet(url.c_str(), body, nullptr, 10000)) { Serial.println("quote[api] http fail"); return false; }
   JsonDocument doc;
@@ -332,25 +364,29 @@ static bool fetchYiyanOnce(int slot, String& out, String& src)
   String clean;
   flatCopy(clean, m);
   if (!clean.length()) return false;
-  if (utf8Len(clean.c_str()) > 44) { Serial.printf("quote[api] too long(%.16s)\n", clean.c_str()); return false; }
+  int nchar = utf8Len(clean.c_str());
+  if (nchar > 44) { Serial.printf("quote[api] too long(%.16s)\n", clean.c_str()); return false; }
+  if (badQuoteText(clean)) { Serial.printf("quote[api] link/emoji(%.16s)\n", clean.c_str()); return false; }
+  if ((!ly || !*ly) && nchar < 10) { Serial.printf("quote[api] no src, too short(%.16s)\n", clean.c_str()); return false; }
   if (gQuoteOk && !gQuoteOk(clean.c_str())) { Serial.printf("quote[api] reject glyph %.16s\n", clean.c_str()); return false; }
   out = clean;
   flatCopy(src, ly);
   return true;
 }
 
-// 关键词时段优先要带出处的条目：第一次没 ly 就再抽两次，仍没有就用第一句
+// 优先要带出处的条目：关键词时段最多试 3 次，抽不到出处就用第一句可用的（≥10 字已经过筛）
 static bool fetchYiyan(int slot, String& out, String& src)
 {
-  bool kw = APIHZ_WORDS[slot][0] != 0;
+  const bool kw = (slot == 0 || slot == 2 || slot == 4 || slot == 5);
   String best, bestSrc;
-  for (int i = 0; i < (kw ? 2 : 1); i++) {
+  bool have = false, haveSrc = false;
+  for (int i = 0; i < (kw ? 3 : 2) && !haveSrc; i++) {
     String m, l;
     if (!fetchYiyanOnce(slot, m, l)) continue;
-    if (!best.length()) { best = m; bestSrc = l; }
-    if (l.length()) { best = m; bestSrc = l; break; }
+    if (!have) { best = m; bestSrc = l; have = true; haveSrc = l.length() > 0; }
+    else if (l.length()) { best = m; bestSrc = l; haveSrc = true; }
   }
-  if (!best.length()) return false;
+  if (!have) return false;
   out = best;
   src = bestSrc;
   return true;
