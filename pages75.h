@@ -588,59 +588,64 @@ static int splitSegs(const char* s, char segs[][64], int maxSegs)
   return n;
 }
 
-static int wrapSeg(const char* seg, char lines[][64], int maxLines, int maxW, const Fnt& f)
+// 墨迹宽度：按字形包围盒量（strInk），不靠 advance 累加，长句才不会量偏
+static int inkW(const char* s, const Fnt& f)
+{
+  int bl, bt, br, bb;
+  strInk(s, f, 0, 0, &bl, &bt, &br, &bb);
+  return (br < bl) ? 0 : (br - bl + 1);
+}
+
+static int wrapInk(const char* seg, char out[][64], int maxLines, int maxW, const Fnt& f)
 {
   int n = 0, len = 0;
   const char* p = seg;
-  lines[0][0] = 0;
+  out[0][0] = 0;
   while (*p && n < maxLines) {
     unsigned char c = (unsigned char)*p;
     int bytes = (c < 0x80) ? 1 : (c < 0xE0 ? 2 : (c < 0xF0 ? 3 : 4));
     char tmp[64];
-    memcpy(tmp, lines[n], len + 1);
+    memcpy(tmp, out[n], len + 1);
     memcpy(tmp + len, p, bytes);
     tmp[len + bytes] = 0;
-    if (textWidth(tmp, f) > maxW && len) { n++; len = 0; if (n < maxLines) lines[n][0] = 0; continue; }
-    memcpy(lines[n], p, bytes);
+    if (inkW(tmp, f) > maxW && len) { n++; len = 0; if (n < maxLines) out[n][0] = 0; continue; }
+    memcpy(out[n], p, bytes);
     len += bytes;
-    lines[n][len] = 0;
+    out[n][len] = 0;
     p += bytes;
   }
   if (len) n++;
   return n;
 }
 
-// Size ladder shared by the daily layout and the fetch-time accept test. PC walks
-// every even size from 104 down to 44; these are the ones real 11-16 char quotes
-// land on. lh/ink/top are the PC's line height, ink height and ascent offset.
-struct QuoteSize { const Fnt* f; int lh, ink, top; };
-static const QuoteSize QSIZE[] = {
-  {&F64, 89, 62, 15}, {&F56, 78, 54, 13}, {&F52, 72, 50, 13},
-  {&F48B, 67, 47, 11}, {&F34, 47, 33, 8}
-};
-static const int QSIZE_N = 5;
+// 卡上只有 48 / 30 / 22 三档实字。行高必须跟着真实字号走，不能再沿用 PC 的
+// 64/56/52 行高，否则 48 px 的字会按 89 px 行距排，块整体下沉、上下空一大截。
+struct QTier { const Fnt* f; int lh; };
+static const QTier QTIER[3] = {{&F48B, 66}, {&F30B, 42}, {&F24B, 31}};
 
-// True when the text can be drawn with no holes: one ladder size must both fit
-// the quote area and carry every glyph. Used as the accept test for fetched verse
-// so a poem with an unbaked character never reaches the panel.
 bool quoteDrawable(const char* s)
 {
   static char segs[8][64];
   int ns = splitSegs(s, segs, 8);
   if (ns == 0 || ns > 8) return false;
-  for (int qi = 0; qi < QSIZE_N; qi++) {
-    const Fnt& f = *QSIZE[qi].f;
-    int w = 0;
-    bool ok = true;
-    for (int i = 0; i < ns; i++) {
+  for (int t = 0; t < 2; t++) {                   // 只收 48 / 30 两档，22 px 太碎
+    const Fnt& f = *QTIER[t].f;
+    int n = 0; bool ok = true;
+    for (int i = 0; i < ns && ok; i++) {
       if (!textAllGlyphs(segs[i], f)) { ok = false; break; }
-      w = max(w, textWidth(segs[i], f));
+      if (inkW(segs[i], f) <= 700) { if (n >= 6) { ok = false; break; } n++; continue; }
+      char tmp[6][64];
+      int k = wrapInk(segs[i], tmp, 6 - n, 700, f);
+      if (k <= 0) { ok = false; break; }
+      n += k;
     }
-    if (ok && w <= 740 && (ns - 1) * QSIZE[qi].lh + QSIZE[qi].ink <= 462 - 84) return true;
+    if (ok && n > 0 && (n - 1) * QTIER[t].lh + (int)f.px <= 456 - 84) return true;
   }
   return false;
 }
 
+// 版式：先量每句的墨迹宽度，48 装不下就换 30，再换 22；每行按真实墨迹盒水平居中并夹在 24..776，
+// 再长的句子也不会被画布右边裁掉。
 void pageDaily(const Env& e)
 {
   canvasClear(CW);
@@ -650,48 +655,75 @@ void pageDaily(const Env& e)
   int ns = splitSegs(e.quote.c_str(), segs, 8);
   if (ns == 0) return;
 
-  const int areaTop = 84, maxW = 740;
-  const bool hasSrc = e.quoteSrc.length() > 0;
-  const int areaBot = hasSrc ? 432 : 462;        // 有出处时正文区压 30 px
-  char lines[5][64];
-  int nl = 0, fs = 64, lh = 89, ink = 62, topOff = 15;
+  const int maxW = 720;                          // 40..760 的墨迹安全区
+  bool hasSrc = false;                           // 有字、而且是这版字库能画出来的字，才占出处那一行
+  for (size_t i = 0; i < e.quoteSrc.length() && !hasSrc; i++) {
+    unsigned char c = (unsigned char)e.quoteSrc[i];
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+    hasSrc = true;
+  }
+  if (hasSrc && !textAllGlyphs(e.quoteSrc.c_str(), F16)) hasSrc = false;
+  const int areaTop = 84;
+  const int areaBot = hasSrc ? 428 : 456;
 
-  // PC walks every even size from 104 down to 44 and stops at the first one
-  // where each punctuation-split segment fits on a single line.
-  for (int qi = 0; qi < QSIZE_N; qi++) {
-    int w = 0;
-    bool ok = true;
+  static char lines[6][64];
+  int nl = 0; const Fnt* pf = nullptr; int lh = 0;
+  for (int t = 0; t < 3 && !pf; t++) {
+    const Fnt& f = *QTIER[t].f;
+    int n = 0; bool ok = true;
     for (int i = 0; i < ns && ok; i++) {
-      ok = textAllGlyphs(segs[i], *QSIZE[qi].f);
-      w = max(w, textWidth(segs[i], *QSIZE[qi].f));
+      if (!textAllGlyphs(segs[i], f)) { ok = false; break; }
+      if (inkW(segs[i], f) <= maxW) {
+        if (n >= 6) { ok = false; break; }
+        snprintf(lines[n++], 64, "%s", segs[i]);
+      } else {
+        char tmp[6][64];
+        int k = wrapInk(segs[i], tmp, 6 - n, maxW, f);
+        for (int j = 0; j < k; j++) {
+          if (n >= 6) { ok = false; break; }
+          snprintf(lines[n++], 64, "%s", tmp[j]);
+        }
+      }
     }
-    if (ok && w <= maxW && (ns - 1) * QSIZE[qi].lh + QSIZE[qi].ink <= areaBot - areaTop) {
-      fs = QSIZE[qi].f->px; lh = QSIZE[qi].lh; ink = QSIZE[qi].ink; topOff = QSIZE[qi].top;
-      nl = ns;
-      for (int i = 0; i < ns; i++) snprintf(lines[i], 64, "%s", segs[i]);
-      break;
+    if (ok && n > 0 && (n - 1) * QTIER[t].lh + (int)f.px <= areaBot - areaTop) {
+      pf = &f; lh = QTIER[t].lh; nl = n;
     }
   }
-  if (nl == 0) {                  // nothing fits: hard wrap at 34 px
-    fs = 34; lh = 47; ink = 33; topOff = 8; nl = 0;
-    for (int i = 0; i < ns && nl < 5; i++) {
-      char tmp[5][64];
-      int k = wrapSeg(segs[i], tmp, 5 - nl, maxW, F34);
-      for (int j = 0; j < k && nl < 5; j++) snprintf(lines[nl++], 64, "%s", tmp[j]);
+  if (!pf) {                                     // 极端长句：22 px 硬切，兜底不空屏
+    const Fnt& f = *QTIER[2].f;
+    nl = 0;
+    for (int i = 0; i < ns && nl < 6; i++) {
+      char tmp[6][64];
+      int k = wrapInk(segs[i], tmp, 6 - nl, maxW, f);
+      for (int j = 0; j < k && nl < 6; j++) snprintf(lines[nl++], 64, "%s", tmp[j]);
     }
+    pf = &f; lh = QTIER[2].lh;
   }
 
-  const Fnt* f = (fs == 64) ? &F64 : (fs == 56) ? &F56 : (fs == 52) ? &F52 : (fs == 48) ? &F48B : &F34;
-  Serial.printf("daily: ns=%d nl=%d fs=%d q=[%s] src=[%s]\n", ns, nl, fs,
+  const Fnt& f = *pf;
+  Serial.printf("daily: ns=%d nl=%d fs=%d q=[%s] src=[%s]\n", ns, nl, (int)f.px,
                 e.quote.c_str(), e.quoteSrc.c_str());
-  int total = (nl - 1) * lh + ink;
-  int y = areaTop + (areaBot - areaTop - total) / 2 - topOff;
+
+  int total = (nl - 1) * lh + (int)f.px;
+  int y = areaTop + ((areaBot - areaTop) - total) / 2;
+  {                                              // 用首末行的真实墨迹再垂直校一次
+    int bl, bt, br, bb;
+    strInk(lines[0], f, 0, y, &bl, &bt, &br, &bb);
+    int topInk = bt;
+    strInk(lines[nl - 1], f, 0, y + (nl - 1) * lh, &bl, &bt, &br, &bb);
+    y += ((areaTop + areaBot) / 2) - ((topInk + bb) / 2);
+  }
   for (int i = 0; i < nl; i++) {
-    drawText(400, y, lines[i], *f, CB, 1);
+    int bl, bt, br, bb;
+    strInk(lines[i], f, 0, 0, &bl, &bt, &br, &bb);
+    int x = 400 - (bl + br) / 2;                 // 按墨迹居中
+    if (x + bl < 24) x = 24 - bl;                // 再夹一次，保证不出画布
+    if (x + br > 776) x = 776 - br;
+    drawText(x, y, lines[i], f, CB, 0);
     y += lh;
   }
   if (hasSrc) {                                  // 出处紧跟在正文下面，不甩到屏幕底
-    int sy = y + 6;
+    int sy = y + 4;
     if (sy > 448) sy = 448;
     if (sy < 96) sy = 96;
     drawText(400, sy, e.quoteSrc.c_str(), F16, CB, 1);

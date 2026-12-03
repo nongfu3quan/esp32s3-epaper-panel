@@ -133,6 +133,18 @@ static void pollSerial()
       int v = Serial.parseInt();
       if (v >= 0 && v <= 255) { gLedBright = (uint8_t)v; gLedRefreshReq = true; Serial.printf("led bright=%d\n", v); }
     }
+    else if (c == 'w' || c == 'W') {                  // 字宽探针：textWidth 和真实墨迹盒对不对得上
+      static const char* T1 = "黄昏早随了白茫茫的烟的消失";
+      static const char* T2 = "只剩下朦胧的夜";
+      for (int k = 0; k < 2; k++) {
+        const char* s = k ? T2 : T1;
+        int w = textWidth(s, F48B);
+        int bl, bt, br, bb;
+        strInk(s, F48B, 100, 100, &bl, &bt, &br, &bb);
+        Serial.printf("wtest[%d] bytes=%d chars=%d textWidth=%d inkL=%d inkR=%d inkW=%d\n",
+                      k, (int)strlen(s), (int)(strlen(s) / 3), w, bl, br, br - bl + 1);
+      }
+    }
     else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
       int v = Serial.parseInt();
       if (v > 0) { cfg.turn = v; Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
