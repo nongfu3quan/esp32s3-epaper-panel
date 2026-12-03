@@ -173,6 +173,22 @@ void pageWeather(const Env& e)
   // seven-day row
   hLine(16, 784, 298, CB, 1);
   const float cellw = (784 - 16) / 7.0f;
+  // 温度行：七天统一用同一档字号。以前逐格自动缩，谁的字串长谁就掉到更小更细的一档，
+  // 「11°/-1°」这类就明显和邻居不是一个字体；现在先算七格都能放下的最大档，再一律用它。
+  static const Fnt* const tf[6] = {&F38B, &F34B, &F30, &F26S, &F22, &F16};
+  // 温度墨迹垂直居中于「图标底 374」和「天气行顶 432」之间：中心 ~403
+  static const int ty[6] = {395, 399, 403, 407, 411, 417};
+  char dayBuf[7][16];
+  for (int i = 0; i < 7; i++)
+    snprintf(dayBuf[i], sizeof(dayBuf[i]), "%d°/%d°", (int)lroundf(w.day[i].hi), (int)lroundf(w.day[i].lo));
+  int pick = 5;
+  for (int k = 0; k < 6; k++) {
+    bool fits = true;
+    for (int i = 0; i < 7; i++)
+      if (textWidth(dayBuf[i], *tf[k]) > (int)cellw - 8) { fits = false; break; }
+    if (fits) { pick = k; break; }
+  }
+
   time_t tt = time(nullptr);
   struct tm base;
   localtime_r(&tt, &base);
@@ -187,19 +203,12 @@ void pageWeather(const Env& e)
     drawText(x + 10, 304, wd, i == 0 ? F20 : F20G, i == 0 ? CB : CG);
     pasteIcon(WMO_ICON(w.day[i].code, true), x + (int)cellw / 2 + 4, 366, 66);
 
-    snprintf(buf, sizeof(buf), "%d°/%d°", (int)lroundf(w.day[i].hi), (int)lroundf(w.day[i].lo));
-    // drop the spaces around "/" so the biggest face still fits the 110 px cell
-    static const Fnt* const tf[6] = {&F38B, &F34B, &F30, &F26S, &F22, &F16};
-    static const int ty[6] = {408, 412, 416, 420, 424, 430};   // 图标底 399 / 降水 446，温度落在两者中间
-    for (int k = 0; k < 6; k++) {
-      int tw = textWidth(buf, *tf[k]);
-      if (tw <= (int)cellw - 6 || k == 5) {
-        drawText(x + ((int)cellw - tw) / 2, ty[k], buf, *tf[k], CB);
-        break;
-      }
-    }
-    snprintf(buf, sizeof(buf), "降水 %d%%", w.day[i].pp);
-    drawText(x + 6, 446, buf, F15G, CG);
+    int tw = textWidth(dayBuf[i], *tf[pick]);
+    drawText(x + ((int)cellw - tw) / 2, ty[pick], dayBuf[i], *tf[pick], CB);
+
+    const char* wt = WMO_CN(w.day[i].code);          // 图标下面一行改成天气，不再显示降水概率
+    int ww = textWidth(wt, F15G);
+    drawText(x + ((int)cellw - ww) / 2, 446, wt, F15G, CG);
   }
 }
 
