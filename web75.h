@@ -12,6 +12,13 @@ static volatile bool gShotReq = false;      // Web 请求一次快照
 static volatile bool gShotReady = false;    // appTask 已复制完
 static volatile bool gQuoteClearReq = false;
 
+// 网页改城市 / 倒计时的请求缓冲区（Web 只写这里，appTask 负责联网、落盘、重画）
+static volatile bool gCityReq = false, gCdReq = false;
+static char gCityBuf[40] = "";
+static char gCdNameBuf[16] = "";
+static char gCdDateBuf[11] = "";
+static uint8_t gPayBuf = 15;
+
 // appTask 在帧循环的空隙里调用：把当前平面复制到 PSRAM
 static void webShotTake()
 {
@@ -45,6 +52,25 @@ input[type=range]{width:100%}
 <div class="card"><img id="shot" src="/api/shot?t=0" alt="屏幕快照">
  <div class="rows" id="pages"></div>
  <div id="msg"></div></div>
+<div class="card">
+ <label>天气位置（城市名）</label>
+ <div class="row2" style="grid-template-columns:2fr 1fr">
+  <input id="city" placeholder="如 秦皇岛 / 唐山" style="padding:9px;border:1px solid #d6d6d2;border-radius:9px;font-size:14px">
+  <button onclick="setCity()">保存并刷新</button>
+ </div>
+ <div style="font-size:12px;color:#888;margin-top:6px">填中文城市名即可，经纬度由 geocoding 解析，保存到 /config.json</div>
+</div>
+<div class="card">
+ <label>倒计时 · 发薪日（每月几号）</label>
+ <input type="number" id="pay" min="1" max="28" style="width:100%;padding:9px;border:1px solid #d6d6d2;border-radius:9px;font-size:14px">
+ <label>自定义倒计时名称（留空则用「元旦」）</label>
+ <input id="cdn" maxlength="5" placeholder="如 年假" style="width:100%;padding:9px;border:1px solid #d6d6d2;border-radius:9px;font-size:14px">
+ <label>自定义倒计时日期（留空则用「元旦」）</label>
+ <input type="date" id="cdd" style="width:100%;padding:9px;border:1px solid #d6d6d2;border-radius:9px;font-size:14px">
+ <div class="rows" style="grid-template-columns:1fr">
+  <button onclick="saveCd()">保存并重画</button>
+ </div>
+</div>
 <div class="card">
  <label>翻页间隔 <span id="turnv"></span> 秒</label>
  <input type="range" id="turn" min="30" max="900" step="10">
@@ -87,7 +113,24 @@ function state(){
   var t=document.getElementById('turn'),b=document.getElementById('bright');
   if(document.activeElement!==t){t.value=s.turn;document.getElementById('turnv').textContent=s.turn;}
   if(document.activeElement!==b){b.value=s.bright;document.getElementById('brightv').textContent=s.bright;}
+  var ci=document.getElementById('city'),pp=document.getElementById('pay'),
+      cn=document.getElementById('cdn'),cd=document.getElementById('cdd');
+  if(document.activeElement!==ci)ci.value=s.city||'';
+  if(document.activeElement!==pp)pp.value=s.pay||15;
+  if(document.activeElement!==cn)cn.value=s.cdn||'';
+  if(document.activeElement!==cd)cd.value=s.cdd||'';
  }).catch(e=>{document.getElementById('st').textContent='板子没响应';});
+}
+function setCity(){
+ var c=document.getElementById('city').value.trim();
+ if(!c){msg('城市不能为空');return;}
+ api('/api/city?name='+encodeURIComponent(c));
+}
+function saveCd(){
+ var pay=document.getElementById('pay').value||15;
+ var nm=document.getElementById('cdn').value.trim();
+ var dt=document.getElementById('cdd').value||'';
+ api('/api/cd?pay='+encodeURIComponent(pay)+'&name='+encodeURIComponent(nm)+'&date='+encodeURIComponent(dt));
 }
 function load(){state();var img=document.getElementById('shot');img.src='/api/shot?t='+Date.now();}
 document.getElementById('turn').onchange=function(){api('/api/turn?sec='+this.value)};
@@ -140,15 +183,91 @@ static void handleShot()
 // ---------------------------------------------------------------- 其它接口
 static void handleState()
 {
-  char buf[320];
+  char buf[480];
   snprintf(buf, sizeof(buf),
            "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
-           "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu}",
+           "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
+           "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\",\"lat\":%.3f,\"lon\":%.3f}",
            page, PAGE_NAMES[page], (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
            (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
-           gReadyPage, (unsigned long)(millis() / 1000));
+           gReadyPage, (unsigned long)(millis() / 1000),
+           cfg.city, (unsigned)cfg.payday, cfg.cdName, cfg.cdDate, cfg.lat, cfg.lon);
   web.send(200, "application/json", buf);
+}
+
+// 天气位置：只填城市名，经纬度由 open-meteo geocoding 解析
+static void handleCity()
+{
+  String s = web.hasArg("name") ? web.arg("name") : String("");
+  s.trim();
+  if (s.length() == 0 || s.length() >= sizeof(gCityBuf)) {
+    web.send(400, "text/plain", "city name 1..39 bytes");
+    return;
+  }
+  snprintf(gCityBuf, sizeof(gCityBuf), "%s", s.c_str());
+  gCityReq = true;
+  web.send(200, "text/plain", "城市已提交，正在解析经纬度并刷新天气");
+}
+
+// 倒计时：发薪日（1..28）+ 自定义事件（名称可选，日期 YYYY-MM-DD 可空=用元旦）
+static void handleCd()
+{
+  int pay = web.hasArg("pay") ? web.arg("pay").toInt() : (int)cfg.payday;
+  if (pay < 1 || pay > 28) { web.send(400, "text/plain", "pay 1..28"); return; }
+
+  String nm = web.hasArg("name") ? web.arg("name") : String("");
+  nm.trim();
+  if (nm.length() >= sizeof(gCdNameBuf)) { web.send(400, "text/plain", "name too long (<=15 bytes)"); return; }
+
+  String dt = web.hasArg("date") ? web.arg("date") : String("");
+  dt.trim();
+  if (dt.length() > 0) {
+    int y = 0, m = 0, d = 0;
+    if (sscanf(dt.c_str(), "%d-%d-%d", &y, &m, &d) != 3 || y < 2020 || y > 2100 ||
+        m < 1 || m > 12 || d < 1 || d > 31) {
+      web.send(400, "text/plain", "date must be YYYY-MM-DD");
+      return;
+    }
+  }
+  if (dt.length() >= sizeof(gCdDateBuf)) { web.send(400, "text/plain", "date too long"); return; }
+
+  snprintf(gCdNameBuf, sizeof(gCdNameBuf), "%s", nm.c_str());
+  snprintf(gCdDateBuf, sizeof(gCdDateBuf), "%s", dt.c_str());
+  gPayBuf = (uint8_t)pay;
+  gCdReq = true;
+  web.send(200, "text/plain", "倒计时已保存，正在重画");
+}
+
+// appTask 在每帧开头调用：解析城市、回写 config.json、跳页刷新
+static void webApplyPending()
+{
+  if (gCityReq) {
+    gCityReq = false;
+    float lat = cfg.lat, lon = cfg.lon;
+    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+    if (geocodeCity(gCityBuf, lat, lon)) {
+      snprintf(cfg.city, sizeof(cfg.city), "%s", gCityBuf);
+      cfg.lat = lat;
+      cfg.lon = lon;
+      lastWx = 0;                       // 强制下次进天气页重新拉
+      bool ok = cfgSaveSd();
+      page = 0;                         // 直接跳到天气页看结果
+      skipWait = true;
+      Serial.printf("web: city=%s lat=%.2f lon=%.2f saved=%d\n", cfg.city, lat, lon, (int)ok);
+    } else {
+      Serial.println("web: geocode FAIL, city unchanged");
+    }
+  }
+  if (gCdReq) {
+    gCdReq = false;
+    cfg.payday = gPayBuf;
+    snprintf(cfg.cdName, sizeof(cfg.cdName), "%s", gCdNameBuf);
+    snprintf(cfg.cdDate, sizeof(cfg.cdDate), "%s", gCdDateBuf);
+    bool ok = cfgSaveSd();
+    skipWait = true;                    // 当前页重画（在倒计时页时立刻生效）
+    Serial.printf("web: payday=%u cd=%s %s saved=%d\n", (unsigned)cfg.payday, cfg.cdName, cfg.cdDate, (int)ok);
+  }
 }
 
 static void handlePage()
@@ -231,6 +350,8 @@ static void webBegin()
   web.on("/api/market", handleMarket);
   web.on("/api/quote/clear", handleQuoteClear);
   web.on("/api/led", handleLed);
+  web.on("/api/city", handleCity);
+  web.on("/api/cd", handleCd);
   web.onNotFound([]() { web.send(404, "text/plain", "404"); });
   web.begin();
   Serial.printf("web: http://%s/ shot=%s heap=%u\n",

@@ -344,6 +344,8 @@ static void appLoop()
     Serial.println("quote: cache cleared");
   }
 
+  webApplyPending();                        // 网页改城市 / 倒计时的请求，在这里落地
+
   Env e;
   e.wx = &wx;
   e.tiles = mktTiles; e.tileN = tileN;
@@ -394,6 +396,7 @@ static void appLoop()
     delay(1000);
     beat();
     pollSerial();
+    webApplyPending();                 // 停在某一页时也立刻生效，不用等这一页轮完
     webShotTake();
     if (skipWait) { skipWait = false; jumped = true; break; }
     if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);

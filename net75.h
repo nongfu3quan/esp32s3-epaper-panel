@@ -69,6 +69,45 @@ static bool httpGet(const char* url, String& body, const char* referer = nullptr
   return ok;
 }
 
+// ---------------------------------------------------------------- geocode
+// 网页里填城市名 -> open-meteo 的 geocoding API，返回首个匹配点的经纬度
+static String urlEnc(const char* s)
+{
+  String out;
+  for (const char* p = s; *p; p++) {
+    unsigned char c = (unsigned char)*p;
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') out += (char)c;
+    else { char b[5]; snprintf(b, sizeof(b), "%%%02X", c); out += b; }
+  }
+  return out;
+}
+
+static bool geocodeCity(const char* name, float& lat, float& lon)
+{
+  String url = "https://geocoding-api.open-meteo.com/v1/search?name=" + urlEnc(name) +
+               "&count=10&language=zh&format=json";
+  String body;
+  if (!httpGet(url.c_str(), body, nullptr, 12000)) { Serial.println("geo: http FAIL"); return false; }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok) { Serial.println("geo: json FAIL"); return false; }
+  JsonArray arr = doc["results"].as<JsonArray>();
+  if (arr.isNull() || arr.size() == 0) { Serial.println("geo: no match"); return false; }
+  // 同名地点很多（「唐山」首条是成都的一个村），取人口最大的那个
+  JsonObject best = arr[0];
+  long bestPop = -1;
+  for (JsonObject o : arr) {
+    long pop = o["population"].isNull() ? 0 : o["population"].as<long>();
+    if (pop > bestPop) { bestPop = pop; best = o; }
+  }
+  if (best["latitude"].isNull() || best["longitude"].isNull()) return false;
+  lat = best["latitude"].as<float>();
+  lon = best["longitude"].as<float>();
+  Serial.printf("geo: %s -> %s/%s %.2f %.2f pop=%ld\n", name,
+                best["name"].is<const char*>() ? best["name"].as<const char*>() : "?",
+                best["admin1"].is<const char*>() ? best["admin1"].as<const char*>() : "?", lat, lon, bestPop);
+  return true;
+}
+
 // ---------------------------------------------------------------- wifi
 bool wifiJoin(int secs)
 {

@@ -22,6 +22,9 @@ struct Cfg {
   uint16_t turn = 180;              // seconds per page
   char  apihz_id[16]  = APIHZ_ID;   // apihz.cn 用户 ID / KEY，空 = 不联网取句
   char  apihz_key[40] = APIHZ_KEY;
+  uint8_t payday = 15;              // 每月发薪日（1..28，遇周末提前到周五）
+  char  cdName[16] = "";            // 自定义倒计时名称（空 = 用「元旦」）
+  char  cdDate[11] = "";            // 自定义倒计时日期 YYYY-MM-DD
 };
 
 Cfg cfg;
@@ -68,8 +71,37 @@ static void cfgFromSd()
   if (!doc["turn"].isNull()) cfg.turn = doc["turn"].as<uint16_t>();
   if (doc["apihz_id"].is<const char*>()) snprintf(cfg.apihz_id, sizeof(cfg.apihz_id), "%s", doc["apihz_id"].as<const char*>());
   if (doc["apihz_key"].is<const char*>()) snprintf(cfg.apihz_key, sizeof(cfg.apihz_key), "%s", doc["apihz_key"].as<const char*>());
+  if (!doc["payday"].isNull()) cfg.payday = (uint8_t)constrain((int)doc["payday"], 1, 28);
+  if (doc["cd_name"].is<const char*>()) snprintf(cfg.cdName, sizeof(cfg.cdName), "%s", doc["cd_name"].as<const char*>());
+  if (doc["cd_date"].is<const char*>()) snprintf(cfg.cdDate, sizeof(cfg.cdDate), "%s", doc["cd_date"].as<const char*>());
   if (cfg.turn < 10) cfg.turn = 10;
   Serial.printf("cfg: /config.json applied ssid=%s city=%s turn=%u apihz=%s\n",
                 cfg.ssid, cfg.city, (unsigned)cfg.turn, cfg.apihz_id[0] ? "on" : "off");
+}
+
+// 网页改城市 / 倒计时后回写 /config.json（只在 appTask 里调用，别在 Web 线程动 SD）
+// 先写 /config.tmp 再改名，写到一半掉电也不会把原配置弄丢
+static bool cfgSaveSd()
+{
+  if (SD.exists("/config.tmp")) SD.remove("/config.tmp");
+  File f = SD.open("/config.tmp", FILE_WRITE);
+  if (!f) return false;
+  JsonDocument doc;
+  doc["ssid"]   = cfg.ssid;
+  doc["pass"]   = cfg.pass;
+  doc["city"]   = cfg.city;
+  doc["lat"]    = cfg.lat;
+  doc["lon"]    = cfg.lon;
+  doc["turn"]   = cfg.turn;
+  doc["payday"] = cfg.payday;
+  doc["cd_name"] = cfg.cdName;
+  doc["cd_date"] = cfg.cdDate;
+  if (cfg.apihz_id[0]) { doc["apihz_id"] = cfg.apihz_id; doc["apihz_key"] = cfg.apihz_key; }
+  String s;
+  serializeJson(doc, s);
+  f.print(s);
+  f.close();
+  if (SD.exists("/config.json")) SD.remove("/config.json");
+  return SD.rename("/config.tmp", "/config.json");
 }
 

@@ -432,10 +432,10 @@ static int daysUntil(const struct tm& now, int y, int m, int d)
 
 static int paydayOf(int y, int m)
 {
-  int d = 15;
-  int wd = weekdayOf(y, m, 15);
-  if (wd == 6) d = 14;          // Saturday -> Friday
-  else if (wd == 0) d = 13;     // Sunday -> Friday
+  int d = (cfg.payday >= 1 && cfg.payday <= 28) ? (int)cfg.payday : 15;
+  int wd = weekdayOf(y, m, d);
+  if (wd == 6) d -= 1;          // Saturday -> Friday
+  else if (wd == 0) d -= 2;     // Sunday -> Friday
   return d;
 }
 
@@ -474,13 +474,24 @@ void pageCountdown(const Env& e)
   int sfY = 0, sfM = 0, sfD = 0;
   nextSpringFestival(e.now, sfY, sfM, sfD);
 
+  // 自定义倒计时：配了 cd_date 就用它（已过期则忽略），否则沿用「元旦」
+  char cdLabel[16];
+  snprintf(cdLabel, sizeof(cdLabel), "%s", cfg.cdName[0] ? cfg.cdName : "元旦");
+  int cdY = y + 1, cdM = 1, cdD = 1;
+  if (cfg.cdDate[0]) {
+    int py = 0, pm = 0, pdd = 0;
+    if (sscanf(cfg.cdDate, "%d-%d-%d", &py, &pm, &pdd) == 3 && pm >= 1 && pm <= 12 && pdd >= 1 && pdd <= 31 &&
+        daysUntil(e.now, py, pm, pdd) >= 0) { cdY = py; cdM = pm; cdD = pdd; }
+  }
+
   CDEvent ev[5] = {
     {"周末", daysUntil(e.now, st.tm_year + 1900, st.tm_mon + 1, st.tm_mday), st.tm_year + 1900, st.tm_mon + 1, st.tm_mday},
     {"月底", daysUntil(e.now, lastY, lastM, lastD), lastY, lastM, lastD},
     {"发薪日", daysUntil(e.now, payY, payM, payD), payY, payM, payD},
-    {"元旦", daysUntil(e.now, y + 1, 1, 1), y + 1, 1, 1},
+    {"", daysUntil(e.now, cdY, cdM, cdD), cdY, cdM, cdD},
     {"春节", sfY ? daysUntil(e.now, sfY, sfM, sfD) : 0, sfY, sfM, sfD},
   };
+  snprintf(ev[3].label, sizeof(ev[3].label), "%s", cdLabel);   // 数组不能用变量初始化，单独拷
   int cnt = 5;
   // same order as the PC: soonest first, then the remaining four stacked on the right
   for (int i = 0; i < cnt - 1; i++)
