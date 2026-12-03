@@ -15,7 +15,7 @@
 #define SD_FREQ  40000000UL
 #define SD_LOG   "/boot.log"
 #define SD_LOG1  "/boot.log.1"
-#define SD_LOG_MAX  (256UL * 1024UL)   // rotate at 256 KB, two generations = 512 KB cap
+#define SD_LOG_MAX  (64UL * 1024UL)    // rotate at 64 KB, two generations = 128 KB cap
 
 SPIClass sdSPI(HSPI);
 bool sdOk = false;
@@ -209,6 +209,109 @@ void sdFillLog()
     Serial.printf("sd: %s = %lu KB\n", p, (unsigned long)(f.size() / 1024));
     f.close();
   }
+}
+
+
+// 网页“清空日志”：两代一起删，卡上一点不剩
+void sdClearLog()
+{
+  if (!sdOk) return;
+  SD.remove(SD_LOG);
+  SD.remove(SD_LOG1);
+  Serial.println("sd: log cleared");
+}
+
+
+// ---------------------------------------------------------------------------
+// /weather.json：上次抓成功的天气快照。断网时先拿它出图，别让天气页空着。
+// 存的是“抓取当天为第 0 天”的七日报；读回来按日期差整体左移，星期标签才不会错位。
+// ---------------------------------------------------------------------------
+bool wxCachePut(const WxData& w)
+{
+  if (!sdOk || !w.ok) return false;
+  struct tm now;
+  time_t tt = time(nullptr);
+  localtime_r(&tt, &now);
+  int ymd = (now.tm_year + 1900) * 10000 + (now.tm_mon + 1) * 100 + now.tm_mday;
+
+  String s;
+  s.reserve(1200);
+  char b[192];
+  snprintf(b, sizeof(b),
+           "{\"ymd\":%d,\"t\":%.1f,\"f\":%.1f,\"h\":%d,\"w\":%d,\"p\":%d,\"c\":%d,"
+           "\"d\":%d,\"r\":%.1f,\"u\":%.1f,\"pp\":%d,\"aq\":%d,\"sr\":\"%s\",\"ss\":\"%s\",\"day\":[",
+           ymd, w.temp, w.feels, w.hum, w.wind, w.pres, w.code, w.isDay, w.rain, w.uv,
+           w.pp0, w.aqi, w.sunrise, w.sunset);
+  s += b;
+  for (int i = 0; i < 7; i++) {
+    if (i) s += ',';
+    snprintf(b, sizeof(b), "[%d,%.1f,%.1f,%d]", w.day[i].code, w.day[i].hi, w.day[i].lo, w.day[i].pp);
+    s += b;
+  }
+  s += "]}";
+
+  SD.remove("/weather.json");
+  File f = SD.open("/weather.json", FILE_WRITE);
+  if (!f) { Serial.println("sd: weather cache write FAIL"); return false; }
+  f.write((const uint8_t*)s.c_str(), s.length());
+  f.close();
+  Serial.printf("sd: weather cache %d B saved\n", (int)s.length());
+  return true;
+}
+
+bool wxCacheGet(WxData& w)
+{
+  if (!sdOk || !SD.exists("/weather.json")) return false;
+  File f = SD.open("/weather.json", FILE_READ);
+  if (!f) return false;
+  String s;
+  s.reserve(1200);
+  while (f.available()) s += (char)f.read();
+  f.close();
+
+  JsonDocument doc;
+  if (deserializeJson(doc, s)) { Serial.println("sd: weather cache parse FAIL"); return false; }
+  JsonArray d = doc["day"].as<JsonArray>();
+  if (d.isNull() || d.size() < 7) return false;
+
+  struct tm now;
+  time_t tt = time(nullptr);
+  localtime_r(&tt, &now);
+  int today = (now.tm_year + 1900) * 10000 + (now.tm_mon + 1) * 100 + now.tm_mday;
+  int ymd = doc["ymd"] | 0;
+  struct tm a = {0}, nb = {0};
+  a.tm_year  = ymd / 10000 - 1900;  a.tm_mon  = (ymd / 100 % 100) - 1;  a.tm_mday  = ymd % 100;     a.tm_hour  = 12;
+  nb.tm_year = today / 10000 - 1900; nb.tm_mon = (today / 100 % 100) - 1; nb.tm_mday = today % 100; nb.tm_hour = 12;
+  int delta = (int)((mktime(&nb) - mktime(&a)) / 86400);
+  if (delta < 0 || delta > 6) { Serial.printf("sd: weather cache stale %d d\n", delta); return false; }
+
+  w.temp = doc["t"].as<float>();
+  w.feels = doc["f"].as<float>();
+  w.hum  = doc["h"] | 0;
+  w.wind = doc["w"] | 0;
+  w.pres = doc["p"] | 0;
+  w.code = doc["c"] | 0;
+  w.isDay = doc["d"] | 0;
+  w.rain = doc["r"].as<float>();
+  w.uv   = doc["u"].as<float>();
+  w.aqi  = doc["aq"] | -1;
+  const char* sr = doc["sr"] | "--:--";
+  const char* ss = doc["ss"] | "--:--";
+  snprintf(w.sunrise, sizeof(w.sunrise), "%s", sr);
+  snprintf(w.sunset,  sizeof(w.sunset),  "%s", ss);
+
+  for (int i = 0; i < 7; i++) {
+    int k = i + delta; if (k > 6) k = 6;          // 差几天就左移几天，末尾沿用最后一天
+    JsonArray r = d[k].as<JsonArray>();
+    w.day[i].code = r[0] | 0;
+    w.day[i].hi = r[1].as<float>();
+    w.day[i].lo = r[2].as<float>();
+    w.day[i].pp = r[3] | 0;
+  }
+  w.pp0 = w.day[0].pp;
+  w.ok = true;
+  Serial.printf("sd: weather cache used (delta=%dd, %d-%.1f°C)\n", delta, w.code, w.temp);
+  return true;
 }
 
 

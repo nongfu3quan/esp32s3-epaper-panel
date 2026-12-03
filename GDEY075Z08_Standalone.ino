@@ -30,6 +30,8 @@ static int newsN = 0;
 static const char* newsSrc = "暂无来源";
 static String quote, quoteSrc;
 static uint32_t lastWx = 0;
+static bool wxFresh = false;        // 本次开机是否联网抓到过（false = 屏上是卡上快照）
+static uint32_t wxFailAt = 0;
 static int page = 0;
 static bool skipWait = false;
 
@@ -160,13 +162,19 @@ static void pollSerial()
   }
 }
 
+// 两次联网尝试（各 6 s 上限）；都失败就退到卡上上次成功的快照，别把首屏拖成 30 s。
+// 返回 true 表示拿到的是联网新数据，false 表示只有旧快照（下一次进天气页还要再试）。
 static bool fetchWeatherRetry()
 {
-  for (int i = 0; i < 3; i++) {
-    if (fetchWeather(wx)) return true;
+  for (int i = 0; i < 2; i++) {
+    if (fetchWeather(wx)) {
+      wxCachePut(wx);
+      return true;
+    }
     Serial.printf("weather retry %d\n", i + 1);
-    delay(2000);
   }
+  if (!wx.ok) wxCacheGet(wx);
+  Serial.println("wx: fallback to cached snapshot");
   return false;
 }
 
@@ -199,6 +207,31 @@ static void drawPage(Env& e)
     case 4: pageDaily(e); break;
     case 5: pageGlobal(e); break;
   }
+}
+
+// 首屏推完之后，趁空把常用汉字按三档字号先烤进字形缓存。
+// 冷字第一次要读 SD + 光栅化，新闻页九条标题全是冷字时要 1.8 s；预热后切页几乎不用再等。
+static void prewarmGlyphs()
+{
+  static const char* CJK =
+    "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子"
+    "说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机"
+    "当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心"
+    "反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程"
+    "展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期"
+    "根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志"
+    "世金增争济阶油思术极交受联什认六共权收证改清美再采转更单风切打白教速花带安场身车例真务具万每目"
+    "至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫"
+    "且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳"
+    "便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始"
+    "却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严";
+  uint32_t t0 = millis();
+  gLedPaused = true;
+  textWidth(CJK, F48B);
+  textWidth(CJK, F30B);
+  textWidth("0123456789:.-/~%°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", F16);
+  gLedPaused = false;
+  Serial.printf("prewarm glyphs %lums\n", (unsigned long)(millis() - t0));
 }
 
 // 真正的预渲染：屏幕还停在页 N 的时候，就把页 N+1 的数据拉好、整页画进 planeAlt。
@@ -265,10 +298,15 @@ static void enterPage(Env& e)
   netBudget(page == 2 ? 40000 : 28000);   // 六格要打 6 个接口，市场页给 40 s
   beat();
 
-  if (page == 0 && (millis() - lastWx > WEATHER_TTL || !wx.ok)) {
-    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
-    fetchWeatherRetry();
-    lastWx = millis();
+  if (page == 0) {
+    // 开机读的是卡上快照（wxFresh 还是 false）：第一次进天气页必须联网刷一遍；
+    // 刷失败就用快照出图，10 分钟内不再重试，免得每次翻到天气页都卡 12 s。
+    bool need = !wxFresh || millis() - lastWx > WEATHER_TTL;
+    if (need && (wxFailAt == 0 || (int32_t)(millis() - wxFailAt) > 600000)) {
+      if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+      if (fetchWeatherRetry()) { wxFresh = true; lastWx = millis(); }
+      else wxFailAt = millis();
+    }
     e.wx = &wx;
   }
   if (page == 1) {
@@ -334,6 +372,7 @@ void setup()
   }
   clockSync();
   sdBootLog();                    // dated boot record, needs the RTC
+  if (wxCacheGet(wx)) Serial.println("wx: boot cache loaded");   // 断网也能先出天气页
   ledStatus();                    // 联网正常：色轮循环
   webBegin();                     // 网页控制台上线
 
@@ -391,6 +430,12 @@ static void appLoop()
   gLedPaused = false;
   ledPulseWhite(120);                   // 白闪一下表示这一页推完了
   webShotTake();                        // 网页要快照就趁现在（平面已推完，稳定）
+
+  static bool gPreWarmed = false;
+  if (!gPreWarmed && page == 0) {       // 首屏已上屏：趁这段空闲把常用字预热进字形缓存
+    gPreWarmed = true;
+    prewarmGlyphs();
+  }
 
   if (pre) {                            // 预渲染帧的时钟是画它那一刻的，先补一次
     time_t tt = time(nullptr);

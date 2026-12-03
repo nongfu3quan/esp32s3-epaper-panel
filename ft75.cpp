@@ -231,7 +231,7 @@ static inline int faceIdx(bool bold) { return (bold && gBold) ? 1 : 0; }
 static inline bool widen(bool bold) { return bold && !gBold; }   // 无 Bold face 时用 1 px 伪粗
 
 // ---- 字形缓存（1bpp）
-#define GC_N    1000
+#define GC_N    2000
 #define GC_MAXW 72
 #define GC_MAXH 72
 #define GC_STR  ((GC_MAXW + 7) / 8)

@@ -26,7 +26,7 @@ static uint8_t gPayBuf = 15;
 static volatile bool gWifiSaveReq = false;
 
 // 存储面板：目录扫描同样只能在 appTask 里做，结果放这块缓冲区
-static volatile bool gFsReq = false, gFsReady = false;
+static volatile bool gFsReq = false, gFsReady = false, gLogClearReq = false;
 static char gFsJson[1700] = "";
 static uint64_t gSdTotal = 0, gSdUsed = 0;
 static uint32_t gSdStatAt = 0;
@@ -167,7 +167,8 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
   <div class="bar"><s id="fbar" style="width:0"></s></div>
   <div class="small" id="flab" style="margin:8px 0 12px">读取中…</div>
   <table id="fst"></table>
-  <div class="hint">只读视图，不给网页删文件的权限。</div>
+  <div class="btnrow"><button class="btn" onclick="logClear()">清空日志</button></div>
+  <div class="hint">只读视图，只有 /boot.log 允许清空（两代一起删）。</div>
  </div>
 </div>
 
@@ -276,6 +277,10 @@ function fsLoad(){
   });
   q('#fst').innerHTML=h;
  }).catch(function(){q('#flab').textContent='读取失败'});
+}
+function logClear(){
+ if(!confirm('清空 /boot.log 和 /boot.log.1？'))return;
+ fetch('/api/log/clear').then(function(r){return r.text()}).then(function(x){toast(x);setTimeout(fsLoad,1200)}).catch(function(e){toast('失败 '+e)});
 }
 q('#turn').oninput=function(){q('#turnv').textContent=this.value};
 q('#turn').onchange=function(){act('/api/turn?sec='+this.value,'翻页间隔 '+this.value+' 秒')};
@@ -461,6 +466,15 @@ static void handleFs()
   web.send(200, "application/json", gFsJson);
 }
 
+// 删卡上的文件只能在 appTask 里做：这里置位并等它回话
+static void handleLogClear()
+{
+  gLogClearReq = true;
+  uint32_t t0 = millis();
+  while (gLogClearReq && millis() - t0 < 4000) delay(10);
+  web.send(200, "text/plain", gLogClearReq ? "设备忙，稍后再试" : "日志已清空");
+}
+
 // ---------------------------------------------------------------- WiFi
 static void handleWifiScan()
 {
@@ -514,6 +528,7 @@ static void webApplyPending()
   }
 
   if (gFsReq) webFsPrepare();
+  if (gLogClearReq) { gLogClearReq = false; sdClearLog(); }
 
   if (gCityReq) {
     gCityReq = false;
@@ -646,6 +661,7 @@ static void webBegin()
   web.on("/api/wifi/scan", handleWifiScan);
   web.on("/api/wifi/connect", handleWifiConnect);
   web.on("/api/fs", handleFs);
+  web.on("/api/log/clear", handleLogClear);
   web.onNotFound([]() { web.send(404, "text/plain", "404"); });
   web.begin();
   Serial.printf("web: http://%s/ shot=%s heap=%u\n",

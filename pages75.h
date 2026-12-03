@@ -707,11 +707,14 @@ void pageDaily(const Env& e)
   int total = (nl - 1) * lh + (int)f.px;
   int y = areaTop + ((areaBot - areaTop) - total) / 2;
   {                                              // 用首末行的真实墨迹再垂直校一次
-    int bl, bt, br, bb;
+    int bl, bt, br, bb, bl2, bt2, br2, bb2;
     strInk(lines[0], f, 0, y, &bl, &bt, &br, &bb);
-    int topInk = bt;
-    strInk(lines[nl - 1], f, 0, y + (nl - 1) * lh, &bl, &bt, &br, &bb);
-    y += ((areaTop + areaBot) / 2) - ((topInk + bb) / 2);
+    strInk(lines[nl - 1], f, 0, y + (nl - 1) * lh, &bl2, &bt2, &br2, &bb2);
+    // strInk 给的是画布坐标，落屏时 setPx 还要再加 gDy；这里一起算进去，否则整块会高 16 px
+    int d = ((areaTop + areaBot) / 2) - ((bt + bb2) / 2 + gDy);
+    y += d;
+    Serial.printf("daily: area=%d..%d y0=%d dy=%d inkTop=%d inkBot=%d\n",
+                  areaTop, areaBot, y - d, d, bt + gDy, bb2 + gDy);
   }
   for (int i = 0; i < nl; i++) {
     int bl, bt, br, bb;

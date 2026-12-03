@@ -154,7 +154,7 @@ bool fetchWeather(WxData& w)
            "precipitation_probability_max,sunrise,sunset,uv_index_max"
            "&timezone=auto&forecast_days=7", cfg.lat, cfg.lon);
   String body;
-  if (!httpGet(url, body, nullptr, 20000)) { Serial.println("wx http fail"); return false; }
+  if (!httpGet(url, body, nullptr, 6000)) { Serial.println("wx http fail"); return false; }
 
   JsonDocument doc;
   if (deserializeJson(doc, body) != DeserializationError::Ok) {
@@ -193,7 +193,7 @@ bool fetchWeather(WxData& w)
            "&current=european_aqi&timezone=auto", cfg.lat, cfg.lon);
   w.aqi = -1;
   String ab;
-  if (httpGet(url, ab, nullptr, 12000)) {
+  if (httpGet(url, ab, nullptr, 3000)) {
     JsonDocument a;
     if (!deserializeJson(a, ab)) w.aqi = a["current"]["european_aqi"].as<int>();
   }
@@ -374,22 +374,17 @@ static bool fetchYiyanOnce(int slot, String& out, String& src)
   return true;
 }
 
-// 优先要带出处的条目：关键词时段最多试 3 次，抽不到出处就用第一句可用的（≥10 字已经过筛）
+// 合格即收：正文已过长度 / emoji / 链接 / 字形四关，出处有就算加分，没有也不再重试
 static bool fetchYiyan(int slot, String& out, String& src)
 {
-  const bool kw = (slot == 0 || slot == 2 || slot == 4 || slot == 5);
-  String best, bestSrc;
-  bool have = false, haveSrc = false;
-  for (int i = 0; i < (kw ? 3 : 2) && !haveSrc; i++) {
+  for (int i = 0; i < 3; i++) {
     String m, l;
-    if (!fetchYiyanOnce(slot, m, l)) continue;
-    if (!have) { best = m; bestSrc = l; have = true; haveSrc = l.length() > 0; }
-    else if (l.length()) { best = m; bestSrc = l; haveSrc = true; }
+    if (!fetchYiyanOnce(slot, m, l)) continue;     // HTTP / JSON / 不合格 -> 再抽一次
+    out = m;
+    src = l;
+    return true;
   }
-  if (!have) return false;
-  out = best;
-  src = bestSrc;
-  return true;
+  return false;
 }
 
 static int gQuoteSlot = -1;
