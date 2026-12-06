@@ -29,7 +29,7 @@ static uint32_t gLedLast = 0, gLedPulseEnd = 0;
 
 static inline void ledRaw(uint8_t r, uint8_t g, uint8_t b)
 {
-  neopixelWrite(LED_PIN, r, g, b);
+  rgbLedWrite(LED_PIN, r, g, b);   // neopixelWrite 是同一个函数的废弃别名
 }
 
 // 按总亮度缩放单个通道

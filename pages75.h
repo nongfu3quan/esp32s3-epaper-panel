@@ -17,7 +17,6 @@ struct Env {
 
 
 static const char* WEEK_CN7[7] = {"日", "一", "二", "三", "四", "五", "六"};
-static const char* WEEK_CH = "日一二三四五六";
 
 static void lunarMonthDay(int y, int m, int d, char* out, size_t n)
 {
@@ -118,6 +117,7 @@ void pageWeather(const Env& e)
 
   snprintf(buf, sizeof(buf), "体感 %d°", (int)lroundf(w.feels));
   drawText(18, 244, buf, F22G, CG);
+  // 室温那行已撤：芯片结温随负载漂，读数不可信
 
   int L = 16 + tw + 24, R = 430;
   int isize = (R - L) - 8;
@@ -265,7 +265,7 @@ void pageCalendar(const Env& e)
     int y0 = TOP + r * ROWH;
     int oy = y0 + (ROWH - 55) / 2;
     bool today = (day == e.now.tm_mday);
-    char nb[8];
+    char nb[12];
     snprintf(nb, sizeof(nb), "%d", day);
     int tw = textWidth(nb, F38B);
     int nx = cx - tw / 2;
@@ -443,8 +443,10 @@ static int paydayOf(int y, int m)
 {
   int d = (cfg.payday >= 1 && cfg.payday <= 28) ? (int)cfg.payday : 15;
   int wd = weekdayOf(y, m, d);
-  if (wd == 6) d -= 1;          // Saturday -> Friday
-  else if (wd == 0) d -= 2;     // Sunday -> Friday
+  // pull back to Friday, but never below the 1st (payday 1 on a weekend has no
+  // room to move; leaving it put beats producing day 0 / -1)
+  if (wd == 6 && d > 1) d -= 1;          // Saturday -> Friday
+  else if (wd == 0 && d > 2) d -= 2;     // Sunday -> Friday
   return d;
 }
 
@@ -501,7 +503,8 @@ void pageCountdown(const Env& e)
     {"春节", sfY ? daysUntil(e.now, sfY, sfM, sfD) : 0, sfY, sfM, sfD},
   };
   snprintf(ev[3].label, sizeof(ev[3].label), "%s", cdLabel);   // 数组不能用变量初始化，单独拷
-  int cnt = 5;
+  // 春节那格只在真的扫到了才参与排序，否则会带着 days=0 / 00-00 顶到第一位
+  int cnt = sfY ? 5 : 4;
   // same order as the PC: soonest first, then the remaining four stacked on the right
   for (int i = 0; i < cnt - 1; i++)
     for (int k = 0; k + 1 < cnt - i; k++)
@@ -515,7 +518,6 @@ void pageCountdown(const Env& e)
   // (number baseline 250, unit +14 right, label baseline 45, date baseline 302),
   // crops to the ink box and centres it at (206, 274). Do the same maths here.
   const Fnt* numF = &N232;
-  const int ascN = 188;                       // Dengb asc at 232
   int nw = textWidth(buf, *numF);
   int unitW = textWidth("天", F48);
   if (nw + 14 + unitW > 372) { numF = &N160; }
@@ -675,13 +677,13 @@ void pageDaily(const Env& e)
       if (!textAllGlyphs(segs[i], f)) { ok = false; break; }
       if (inkW(segs[i], f) <= maxW) {
         if (n >= 6) { ok = false; break; }
-        snprintf(lines[n++], 64, "%s", segs[i]);
+        copyUtf8(lines[n++], 64, segs[i]);
       } else {
         char tmp[6][64];
         int k = wrapInk(segs[i], tmp, 6 - n, maxW, f);
         for (int j = 0; j < k; j++) {
           if (n >= 6) { ok = false; break; }
-          snprintf(lines[n++], 64, "%s", tmp[j]);
+          copyUtf8(lines[n++], 64, tmp[j]);
         }
       }
     }
@@ -695,7 +697,7 @@ void pageDaily(const Env& e)
     for (int i = 0; i < ns && nl < 6; i++) {
       char tmp[6][64];
       int k = wrapInk(segs[i], tmp, 6 - nl, maxW, f);
-      for (int j = 0; j < k && nl < 6; j++) snprintf(lines[nl++], 64, "%s", tmp[j]);
+      for (int j = 0; j < k && nl < 6; j++) copyUtf8(lines[nl++], 64, tmp[j]);
     }
     pf = &f; lh = QTIER[2].lh;
   }
@@ -736,15 +738,18 @@ void pageDaily(const Env& e)
 // ---------------------------------------------------------------- global news
 static void fitEllipsis(const char* in, char* out, size_t n, int maxW, const Fnt& f)
 {
-  snprintf(out, n, "%s", in);
+  copyUtf8(out, n, in);
   if (textWidth(out, f) <= maxW) return;
   int len = (int)strlen(out);
   while (len > 3) {
     len--;
+    while (len > 0 && ((uint8_t)out[len] & 0xC0) == 0x80) len--;   // 退到完整字符边界
     out[len] = 0;
     char tmp[100];
-    snprintf(tmp, sizeof(tmp), "%s…", out);
-    if (textWidth(tmp, f) <= maxW) { snprintf(out, n, "%s", tmp); return; }
+    copyUtf8(tmp, sizeof(tmp), out);            // 先拷再补省略号，别把半截字带进去
+    size_t tl = strlen(tmp);
+    if (tl + 3 < sizeof(tmp)) { tmp[tl] = (char)0xE2; tmp[tl + 1] = (char)0x80; tmp[tl + 2] = (char)0xA6; tmp[tl + 3] = 0; }
+    if (textWidth(tmp, f) <= maxW) { copyUtf8(out, n, tmp); return; }
   }
 }
 
@@ -757,7 +762,12 @@ void pageGlobal(const Env& e)
   snprintf(buf, sizeof(buf), "全球热点 · %s", e.newsSrc);
   drawText(16, 68, buf, F16G, CG);
 
-  int n = e.newsN > 0 ? e.newsN : 1;
+  if (e.newsN <= 0) {                        // 一条都没抓到：别拿上一次的残留标题配"暂无来源"画出去
+    drawText(400, 250, "暂无数据", F30, CB, 1);
+    hLine(16, 784, 310, CG, 1);
+    return;
+  }
+  int n = e.newsN > 9 ? 9 : e.newsN;
   const int top = 96;
   const float rh = (474 - top) / (float)n;
   for (int i = 0; i < n; i++) {

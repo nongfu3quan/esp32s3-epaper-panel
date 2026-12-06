@@ -34,6 +34,7 @@ static bool wxFresh = false;        // 本次开机是否联网抓到过（false
 static uint32_t wxFailAt = 0;
 static int page = 0;
 static bool skipWait = false;
+static void dropPrefetch();          // 定义在后面（预渲染那一节），串口/网页都要能作废旧帧
 
 // Clock window the PC refreshed every minute: x 656..784, y 0..58.
 static const int CLK_X = 656, CLK_Y = 0, CLK_W = 128, CLK_H = 58;
@@ -65,7 +66,7 @@ static void wdTask(void*)
 static uint32_t blackPixels()
 {
   uint32_t n = 0;
-  for (size_t i = 0; i < sizeof(planeBW); i++) n += 8 - __builtin_popcount((unsigned)planeBW[i]);
+  for (size_t i = 0; i < PLANE_BYTES; i++) n += 8 - __builtin_popcount((unsigned)planeBW[i]);
   return n;
 }
 
@@ -113,6 +114,7 @@ static void pollSerial()
     else if (c == 'Q' || c == 'q') {                   // 清金句缓存；下次进金句页重新取（不在串口线程里拉网）
       if (SD.exists("/quotes/cache.txt")) SD.remove("/quotes/cache.txt");
       quoteForget();
+      dropPrefetch();
       Serial.println("quote: cache cleared");
     }
     else if (c == 'L') {                              // L<r>,<g>,<b>: 手动定色，例如 L255,0,0
@@ -182,6 +184,7 @@ static bool fetchWeatherRetry()
 // The wipe must stop above the header rule (now at y = HDR_RULE), otherwise every
 // minute tick erases a 128 px gap in the line; the rule is re-struck as a guard.
 static const int HDR_RULE = 50;
+static int gClockMin = -1;                  // 屏上时钟现在是哪一分钟（-1 = 未知）
 
 static void clockTick(const struct tm& t)
 {
@@ -195,6 +198,7 @@ static void clockTick(const struct tm& t)
 
   panelShowClock(CLK_X, CLK_Y, CLK_W, CLK_H);
   gLedPaused = false;
+  gClockMin = t.tm_hour * 60 + t.tm_min;      // 记下屏上现在是哪一分钟，别再按 60 s 盲刷
 }
 
 static void drawPage(Env& e)
@@ -229,23 +233,29 @@ static void prewarmGlyphs()
   gLedPaused = true;
   textWidth(CJK, F48B);
   textWidth(CJK, F30B);
+  textWidth(CJK, F22G);      // 页面里出现最多的一档（体感/湿度/风速这些标签、新闻标题）
+  textWidth(CJK, F20G);      // 星期、日期行
   textWidth("0123456789:.-/~%°ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", F16);
   gLedPaused = false;
-  Serial.printf("prewarm glyphs %lums\n", (unsigned long)(millis() - t0));
+  Serial.printf("prewarm glyphs %lums psram free %lu KB\n", (unsigned long)(millis() - t0),
+                (unsigned long)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }
 
 // 真正的预渲染：屏幕还停在页 N 的时候，就把页 N+1 的数据拉好、整页画进 planeAlt。
 // 翻页那一刻只剩“白闪 + 拷平面 + 推屏”，不再联网、不再排版、不再取字。
-static int gReadyPage = -1;             // planeAlt 里现成是哪一页
+// -1 = 没有可用帧。任何“数据变了”的地方都必须把它打回 -1，否则会拿旧帧顶上。
+static volatile int gReadyPage = -1;   // planeAlt 里现成是哪一页
 static uint32_t gReadyAt = 0;
 static const uint32_t PRE_TTL = 900000; // 预渲染帧最多用 15 分钟
+
+static inline void dropPrefetch() { gReadyPage = -1; }
 
 #include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
 
 static uint32_t inkOf(const uint8_t* p)
 {
   uint32_t n = 0;
-  for (size_t i = 0; i < sizeof(planeBW); i++) n += 8 - __builtin_popcount((unsigned)p[i]);
+  for (size_t i = 0; i < PLANE_BYTES; i++) n += 8 - __builtin_popcount((unsigned)p[i]);
   return n;
 }
 
@@ -254,7 +264,7 @@ static bool usePrefetched()
   if (gReadyPage != page) return false;
   if (millis() - gReadyAt > PRE_TTL) return false;
   wipeWhite();                                  // 玻璃先回纸白，鬼影照旧清
-  memcpy(planeBW, planeAlt, sizeof(planeBW));    // 预渲染好的那张直接搬上来
+  memcpy(planeBW, planeAlt, PLANE_BYTES);    // 预渲染好的那张直接搬上来
   Serial.printf("page=%s from prefetch age=%lus ink=%lu\n", PAGE_NAMES[page],
                 (unsigned long)((millis() - gReadyAt) / 1000), (unsigned long)blackPixels());
   return true;
@@ -263,7 +273,6 @@ static bool usePrefetched()
 static void prefetchPage(Env& src)
 {
   if (!allocAltPlane()) { Serial.println("prefetch off: no psram plane"); gReadyPage = -1; return; }
-  gLedPaused = true;                            // 烤下一页要读字库，灯先停
   Env e = src;
   int saved = page;
   int nxt = (saved + 1) % PAGE_COUNT;
@@ -273,14 +282,16 @@ static void prefetchPage(Env& src)
   e.newsN = newsN;
   e.newsSrc = newsSrc;
   e.quote = quote; e.quoteSrc = quoteSrc;
+  gLedPaused = true;                             // 只有排版读字库这一段要停灯，联网那段让它继续跑
   gPlane = planeAlt;
   canvasClear(CW);
   drawPage(e);
   gPlane = planeBW;
+  gLedPaused = false;
+  if (page != nxt) { gReadyPage = -1; return; }    // 这期间网页跳了页：保留它选的页，这张帧作废
   page = saved;
   gReadyPage = nxt;
   gReadyAt = millis();
-  gLedPaused = false;
   Serial.printf("prefetch %s %lums ink=%lu\n", PAGE_NAMES[nxt],
                 (unsigned long)(millis() - t0), (unsigned long)inkOf(planeAlt));
 }
@@ -336,6 +347,8 @@ void setup()
   Serial.begin(115200);
   delay(200);
   Serial.println("\nGDEY075Z08 standalone 800x480");
+  if (!allocPlanes()) { Serial.println("FATAL: no psram for framebuffer"); delay(3000); }
+  gPlane = planeBW;
   sdBoot();                       // HW-203 on HSPI, 40 MHz (needed before /config.json)
   ftSetPutPixel(setPx);           // FreeType 的落点就是画布
   // CFF 解析吃栈，ftInit 单独开一个大栈任务跑完再继续（loopTask 只有 8 KB）
@@ -364,10 +377,12 @@ void setup()
     drawText(400, 230, "请检查热点名与密码", F22, CB, 1);
     panelShowBW();
     // stay here and keep retrying; sending 'R' over USB clears the stored config
+    // (feed the watchdog while waiting, otherwise it reboots us every 90 s and
+    //  every reboot re-flushes the panel)
     while (true) {
-      delay(30000);
-      pollSerial();
+      for (int i = 0; i < 30; i++) { delay(1000); beat(); pollSerial(); }
       if (wifiJoin(15)) break;
+      beat();
     }
   }
   clockSync();
@@ -376,11 +391,9 @@ void setup()
   ledStatus();                    // 联网正常：色轮循环
   webBegin();                     // 网页控制台上线
 
-  // round start: tri-colour white flush, exactly like the PC daemon's round clear
-  canvasClear(CW);
-  Serial.printf("setup color flush, ink=%lu\n", (unsigned long)blackPixels());
-  panelShowColor();
-  Serial.printf("after color flush ink=%lu\n", (unsigned long)blackPixels());
+  // no second tri-colour flush here: panelBegin() already put clean paper on the
+  // glass, and the first page wipes itself (wipeWhite) before it is pushed.
+  // The old extra flush cost 26 s of boot time and erased the boot splash.
   lastWx = 0;
   page = 0;
   xTaskCreatePinnedToCore(appTask, "apploop", 40960, nullptr, 1, nullptr, 1);
@@ -392,6 +405,7 @@ static void appLoop()
     gQuoteClearReq = false;
     if (SD.exists("/quotes/cache.txt")) SD.remove("/quotes/cache.txt");
     quoteForget();
+    dropPrefetch();                        // 金句可能就在预渲染帧里
     Serial.println("quote: cache cleared");
   }
 
@@ -423,18 +437,26 @@ static void appLoop()
   Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
   panelShowBW();
   Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
-  Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus\n", PAGE_NAMES[page],
+  static uint32_t lastSd = 0, lastGl = 0;
+  Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus sdread=+%lu glyph=+%lu\n", PAGE_NAMES[page],
                 (unsigned long)tDraw, (unsigned long)(millis() - t0), (unsigned long)blackPixels(),
-                (int)pre, (unsigned long)(millis() / 1000));
+                (int)pre, (unsigned long)(millis() / 1000),
+                (unsigned long)(gFtSdReads - lastSd), (unsigned long)(gFtGlyphLoads - lastGl));
+  lastSd = gFtSdReads;
+  lastGl = gFtGlyphLoads;
   sdLogPage(PAGE_NAMES[page], millis() - t0, blackPixels());
+  beat();
   gLedPaused = false;
   ledPulseWhite(120);                   // 白闪一下表示这一页推完了
+  beat();
   webShotTake();                        // 网页要快照就趁现在（平面已推完，稳定）
+  beat();
 
   static bool gPreWarmed = false;
   if (!gPreWarmed && page == 0) {       // 首屏已上屏：趁这段空闲把常用字预热进字形缓存
     gPreWarmed = true;
     prewarmGlyphs();
+    beat();
   }
 
   if (pre) {                            // 预渲染帧的时钟是画它那一刻的，先补一次
@@ -446,6 +468,12 @@ static void appLoop()
   }
 
   // 屏幕停在这一页：刷时钟，并在翻页前 60 s 才开始烤下一页（数据新、又不占翻页时间）
+  {                                    // 这一页的头部时钟是刚画的，先记下它代表哪一分钟
+    time_t tt = time(nullptr);
+    struct tm now;
+    localtime_r(&tt, &now);
+    gClockMin = now.tm_hour * 60 + now.tm_min;
+  }
   const int PRE_LEAD = 60;
   int secs = cfg.turn;
   bool jumped = false, preDone = false;
@@ -457,12 +485,12 @@ static void appLoop()
     webShotTake();
     if (skipWait) { skipWait = false; jumped = true; break; }
     if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);
-    if (s % 60 == 59) {
+    {                                            // 分钟一变就刷，对齐整分钟（原来 60 s 盲刷会落后近一分钟）
       time_t tt = time(nullptr);
       struct tm now;
       localtime_r(&tt, &now);
-      clockTick(now);
-      beat();
+      int mm = now.tm_hour * 60 + now.tm_min;
+      if (mm != gClockMin) { clockTick(now); beat(); }
     }
     int remain = secs - s - 1;                 // 这一秒过完还剩几秒
     if (!preDone && remain <= PRE_LEAD) {      // 到点：把下一页整张画进 planeAlt
@@ -474,13 +502,15 @@ static void appLoop()
   if (!jumped && !preDone) prefetchPage(e);    // turn 比 60 s 还短时的兜底
 
   if (!jumped) {                 // a jump already selected the page to show next
-    page++;
-    if (page >= PAGE_COUNT) {
+    int nx = page + 1;
+    if (nx >= PAGE_COUNT) {
       page = 0;
       // round end: one tri-colour white flush to erase the accumulated ghosting
       canvasClear(CW);
       panelShowColor();
       beat();
+    } else {
+      page = nx;                 // 不用 page++ 再兜底，避免出现 page==6 时被网页读到越界
     }
   }
   beat();

@@ -16,19 +16,36 @@
 static const int SCR_W = 800, SCR_H = 480;
 static const int ROW_B = SCR_W / 8;              // 100 bytes per row
 
-static uint8_t planeBW[ROW_B * SCR_H];
-static uint8_t planeRD[ROW_B * SCR_H];
+static const size_t PLANE_BYTES = (size_t)ROW_B * SCR_H;   // 48000
+
+// 两块平面原来放静态 .bss，占掉内部 DRAM 96 KB —— 结果 mbedtls 握手只剩 56 KB，
+// 直接报 "SSL - Memory allocation failed"，所有联网取数全挂。改放 PSRAM，
+// 内部 RAM 空出约 96 KB，TLS/HTTP 恢复正常。PSRAM 读写速度对 1bpp 打点完全够。
+static uint8_t* planeBW = nullptr;
+static uint8_t* planeRD = nullptr;
+
+static bool allocPlanes()
+{
+  if (planeBW && planeRD) return true;
+  if (!planeBW) planeBW = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!planeRD) planeRD = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!planeBW || !planeRD) { Serial.println("plane alloc FAIL"); return false; }
+  memset(planeBW, 0xFF, PLANE_BYTES);
+  memset(planeRD, 0xFF, PLANE_BYTES);
+  return true;
+}
+
 // 预渲染用的第二块 BW 平面。48 KB 放静态会把内部 DRAM 吃光（appTask 的 40 KB 栈就开不出来），
 // 所以放 PSRAM，用完即弃也不回收。
 static uint8_t* planeAlt = nullptr;
-static uint8_t* gPlane = planeBW;          // 当前绘制目标（默认就是屏幕上那块）
+static uint8_t* gPlane = nullptr;          // 当前绘制目标（默认就是屏幕上那块）
 
 static bool allocAltPlane()
 {
   if (planeAlt) return true;
-  planeAlt = (uint8_t*)heap_caps_malloc(sizeof(planeBW), MALLOC_CAP_SPIRAM);
+  planeAlt = (uint8_t*)heap_caps_malloc(PLANE_BYTES, MALLOC_CAP_SPIRAM);
   if (!planeAlt) return false;
-  memset(planeAlt, 0xFF, sizeof(planeBW));
+  memset(planeAlt, 0xFF, PLANE_BYTES);
   return true;
 }
 
@@ -40,8 +57,8 @@ int gDy = -16;
 
 inline void canvasClear(int c)
 {
-  memset(gPlane, (c == CW) ? 0xFF : 0x00, sizeof(planeBW));
-  if (gPlane == planeBW) memset(planeRD, 0xFF, sizeof(planeRD));   // inverted on write -> no red
+  memset(gPlane, (c == CW) ? 0xFF : 0x00, PLANE_BYTES);
+  if (gPlane == planeBW) memset(planeRD, 0xFF, PLANE_BYTES);   // inverted on write -> no red
 }
 
 static inline void setPx(int x, int y, int c)
@@ -182,11 +199,51 @@ static uint32_t cpDecode(const char*& p)
   uint8_t c = (uint8_t)*p++;
   if (!c) return 0;
   if (c < 0x80) return c;
-  if ((c & 0xE0) == 0xC0) { uint32_t v = c & 0x1F; v = (v << 6) | ((uint8_t)*p++ & 0x3F); return v; }
-  if ((c & 0xF0) == 0xE0) { uint32_t v = c & 0x0F; v = (v << 6) | ((uint8_t)*p++ & 0x3F); v = (v << 6) | ((uint8_t)*p++ & 0x3F); return v; }
-  uint32_t v = c & 0x07;
-  for (int i = 0; i < 3; i++) v = (v << 6) | ((uint8_t)*p++ & 0x3F);
-  return v;
+  // continuation bytes must exist and be 10xxxxxx; a byte-truncated string must
+  // not send us walking past the NUL
+  if ((c & 0xE0) == 0xC0) {
+    uint8_t c1 = (uint8_t)*p;
+    if ((c1 & 0xC0) != 0x80) return 0;
+    p++;
+    return ((uint32_t)(c & 0x1F) << 6) | (c1 & 0x3F);
+  }
+  if ((c & 0xF0) == 0xE0) {
+    uint8_t c1 = (uint8_t)*p, c2 = (uint8_t)p[1];
+    if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return 0;
+    p += 2;
+    return ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(c1 & 0x3F) << 6) | (c2 & 0x3F);
+  }
+  if ((c & 0xF8) == 0xF0) {
+    uint8_t c1 = (uint8_t)*p, c2 = (uint8_t)p[1], c3 = (uint8_t)p[2];
+    if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return 0;
+    p += 3;
+    return ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(c1 & 0x3F) << 12) |
+           ((uint32_t)(c2 & 0x3F) << 6) | (c3 & 0x3F);
+  }
+  return 0;                                   // stray continuation byte
+}
+
+// snprintf cuts on a byte boundary, which can leave half a Chinese character at
+// the end. Trim the tail back to the last complete UTF-8 sequence.
+static inline void utf8FixTail(char* s)
+{
+  size_t n = strlen(s);
+  while (n > 0 && ((uint8_t)s[n - 1] & 0xC0) == 0x80) n--;
+  if (n == 0) return;
+  uint8_t c = (uint8_t)s[n - 1];
+  int need = 1;
+  if ((c & 0xE0) == 0xC0) need = 2;
+  else if ((c & 0xF0) == 0xE0) need = 3;
+  else if ((c & 0xF8) == 0xF0) need = 4;
+  int have = 1;
+  for (const char* p = s + n; *p && have < need; p++) have++;
+  if (have < need) s[n - 1] = 0;
+}
+
+static inline void copyUtf8(char* dst, size_t n, const char* src)
+{
+  snprintf(dst, n, "%s", src);
+  utf8FixTail(dst);
 }
 
 
@@ -205,11 +262,15 @@ bool textAllGlyphs(const char* s, const Fnt& f)
 int textWidth(const char* s, const Fnt& f) { return ftTextWidth(s, f.px, f.bold != 0); }
 
 // y 是文字框顶（与原位图字同一约定）：基线 = 框顶 + 3 + capTop
+// 返回值只有 align!=0 时才是宽度（非 0 才有意义），调用方要宽度请直接 textWidth
 int drawText(int x, int y, const char* s, const Fnt& f, int color, int align = 0)
 {
-  int w = ftTextWidth(s, f.px, f.bold != 0);
-  if (align == 1) x -= w / 2;
-  else if (align == 2) x -= w;
+  int w = 0;
+  if (align) {                                   // 只有要居中/右对齐才需要先量一遍
+    w = ftTextWidth(s, f.px, f.bold != 0);
+    if (align == 1) x -= w / 2;
+    else x -= w;
+  }
   // 灰档一律按实心墨画：棋盘抖动在 1bpp 上就是"发虚"，细笔画直接碎掉
   ftDraw(x, y + 3 + ftCapTop(f.px, f.bold != 0), s, f.px, color, 0, f.bold != 0, false);
   return w;

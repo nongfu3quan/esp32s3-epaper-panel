@@ -12,14 +12,13 @@
 #define SD_SCK   47
 #define SD_MOSI  42   // 48 让给板载 WS2812（原 MOSI 在 48，与 RGB 灯同脚）
 #define SD_MISO  14
-#define SD_FREQ  40000000UL
+#define SD_FREQ  25000000UL   // 40 MHz 超这张卡的稳定区；10/25 MHz 实测都还有偶发读失败，先取 25
 #define SD_LOG   "/boot.log"
 #define SD_LOG1  "/boot.log.1"
 #define SD_LOG_MAX  (64UL * 1024UL)    // rotate at 64 KB, two generations = 128 KB cap
 
 SPIClass sdSPI(HSPI);
 bool sdOk = false;
-static uint8_t sdBuf[4096];
 
 static const char* sdResetName()
 {
@@ -38,8 +37,22 @@ static const char* sdResetName()
 
 // Two-file ring: /boot.log grows to 256 KB, then replaces the previous
 // /boot.log.1. Worst case on card is 512 KB, ~20 days at 22 KB/day.
+// 日志用一条常开句柄：以前每写一行都 open/close，每次都要重走 FAT 查找。
+static File gLogF;
+static bool gLogFOpen = false;
+static const char* gLogPath = nullptr;     // 句柄当前指向哪个文件：路径变了必须重开
+static uint32_t gLogBytes = 0;             // 本地累计字节，代替每 16 行去开文件量一次长度
+
+static void sdLogClose()
+{
+  if (gLogFOpen) { gLogF.close(); gLogFOpen = false; }
+  gLogPath = nullptr;
+}
+
 static void sdRotate()
 {
+  sdLogClose();
+  gLogBytes = 0;
   if (!SD.exists(SD_LOG)) return;
   File f = SD.open(SD_LOG, FILE_READ);
   if (!f) return;
@@ -55,12 +68,20 @@ static void sdRotate()
 static bool sdWriteLine(const char* path, const char* s)
 {
   if (!sdOk) return false;
-  static uint8_t tick = 0;
-  if (++tick >= 16) { tick = 0; sdRotate(); }
-  File f = SD.open(path, FILE_APPEND);
-  if (!f) return false;
-  f.print(s);
-  f.close();
+  if (!gLogFOpen || gLogPath != path) {     // 换路径就换句柄，不然会静默写进上一个文件
+    sdLogClose();
+    gLogF = SD.open(path, FILE_APPEND);
+    if (!gLogF) return false;
+    gLogFOpen = true;
+    gLogPath = path;
+    gLogBytes = (uint32_t)gLogF.size();
+  }
+  size_t n = strlen(s);
+  size_t w = gLogF.write((const uint8_t*)s, n);
+  gLogF.flush();
+  if (w != n) { sdLogClose(); gLogBytes = 0; return false; }
+  gLogBytes += (uint32_t)w;
+  if (gLogBytes >= SD_LOG_MAX) sdRotate();
   return true;
 }
 
@@ -72,7 +93,7 @@ bool sdBoot()
     sdOk = SD.begin(SD_CS, sdSPI, SD_FREQ);
     if (!sdOk) { delay(150); sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS); }
   }
-  if (!sdOk) { Serial.println("sd: mount failed at 40 MHz"); return false; }
+  if (!sdOk) { Serial.printf("sd: mount failed at %lu MHz\n", (unsigned long)(SD_FREQ / 1000000)); return false; }
 
   uint64_t mb = SD.cardSize() / (1024ULL * 1024ULL);
   Serial.printf("sd: ok %llu MB %lu MHz\n", mb, (unsigned long)(SD_FREQ / 1000000));
@@ -216,6 +237,7 @@ void sdFillLog()
 void sdClearLog()
 {
   if (!sdOk) return;
+  sdLogClose();                 // 常开句柄不关掉，删了文件也还占着簇
   SD.remove(SD_LOG);
   SD.remove(SD_LOG1);
   Serial.println("sd: log cleared");
@@ -250,11 +272,14 @@ bool wxCachePut(const WxData& w)
   }
   s += "]}";
 
-  SD.remove("/weather.json");
-  File f = SD.open("/weather.json", FILE_WRITE);
+  // 先写 .tmp 再改名：写到一半掉电（或掉卡）时，原来的快照还在，不会留下半截 JSON
+  if (SD.exists("/weather.tmp")) SD.remove("/weather.tmp");
+  File f = SD.open("/weather.tmp", FILE_WRITE);
   if (!f) { Serial.println("sd: weather cache write FAIL"); return false; }
   f.write((const uint8_t*)s.c_str(), s.length());
   f.close();
+  if (SD.exists("/weather.json")) SD.remove("/weather.json");
+  if (!SD.rename("/weather.tmp", "/weather.json")) { Serial.println("sd: weather cache rename FAIL"); return false; }
   Serial.printf("sd: weather cache %d B saved\n", (int)s.length());
   return true;
 }

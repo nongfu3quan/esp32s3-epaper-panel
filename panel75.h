@@ -14,7 +14,7 @@ void panelBegin()
 {
   SPI.end();
   SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, -1);
-  epd.init(0, true, 2, false);
+  epd.init(0, true, 10, false);     // 10 ms reset pulse: 2 ms was below what UC8179 wants
   epd.setBwFrames(1);
   epd.setBwFramesWhite(1);
 }
@@ -25,8 +25,9 @@ static void bwRefresh(bool whiteWipe)
   epd.setBwFramesWhite(whiteWipe ? 2 : 1);
   epd.writeImageToCurrent(planeBW, 0, 0, SCR_W, SCR_H, false);
   epd.refresh_bw(0, 0, SCR_W, SCR_H);
+  // keep the controller's "previous" plane in sync; writing current a second time
+  // here just pushed another 48 KB over SPI for nothing
   epd.writeImageToPrevious(planeBW, 0, 0, SCR_W, SCR_H, false);
-  epd.writeImageToCurrent(planeBW, 0, 0, SCR_W, SCR_H, false);
 }
 
 // Full tri-colour refresh: wipes ghosting, ~25 s, and seeds the previous plane.
@@ -46,6 +47,26 @@ void panelWipeWhite()
   canvasClear(CW);
   bwRefresh(true);
 }
+
+// On-board "temperature": this panel's FPC has NO SDO pin (spec p8: only
+// SCL/SDA for SPI, TSCL/TSDA are for an EXTERNAL sensor), so 0x40 temperature
+// read over SPI returns nothing usable. Fall back to the ESP32-S3 internal
+// sensor (MCU junction temp, sits well above ambient).
+// Field calibration: bare die read 38 C while the room was 20 C (idle, stable),
+// so a fixed -18 offset brings the reading back to ambient. Load changes shift
+// it by a few degrees; edit kOffsetC to re-calibrate.
+static const int kOffsetC = -18;
+
+int panelTempC(uint8_t* rawOut = nullptr)
+{
+  float t = temperatureRead();
+  int r = (int)lroundf(t);
+  if (rawOut) *rawOut = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+  r += kOffsetC;
+  if (r < -20 || r > 90) return -99;
+  return r;
+}
+
 
 // Draw the freshly rendered page (K1/W1).
 void panelShowBW()

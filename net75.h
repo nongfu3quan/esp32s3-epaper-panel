@@ -27,7 +27,7 @@ struct WxData {
 // Every loop / network step bumps this; the watchdog task in the .ino reboots
 // the board when it stops moving (blocked socket, stuck BUSY, dead task).
 volatile uint32_t gBeat = 0;
-static inline void beat() { gBeat++; }
+static inline void beat() { gBeat = gBeat + 1; }   // ++ on a volatile is deprecated in C++20
 
 // One total time budget per page: no matter how many endpoints a page calls,
 // the whole round can never block longer than this.
@@ -64,6 +64,11 @@ static bool httpGet(const char* url, String& body, const char* referer = nullptr
   int code = http.GET();
   bool ok = (code == 200);
   if (ok) body = http.getString();
+  else {
+    char e[96] = "";
+    cli.lastError(e, sizeof(e));            // 实测最有用的一条：SSL - Memory allocation failed 之类
+    Serial.printf("http %d heap=%u tls=[%s] %.44s\n", code, (unsigned)ESP.getFreeHeap(), e, url);
+  }
   http.end();
   beat();
   return ok;
@@ -82,29 +87,79 @@ static String urlEnc(const char* s)
   return out;
 }
 
-static bool geocodeCity(const char* name, float& lat, float& lon)
+// open-meteo 的 feature_code：PPLC 首都 / ADM1 省级 / PPLA 省会 / PPLA2 地级市 / PPLA3 县
+// / PPL 普通村镇。同名时按这个排，别让「唐山」落到四川某个村。
+static int geoRank(const char* fc)
+{
+  if (!fc) return 5;
+  if (!strncmp(fc, "PPLC", 4)) return 90;
+  if (!strncmp(fc, "ADM1", 4)) return 88;
+  if (!strncmp(fc, "PPLA2", 5)) return 80;
+  if (!strncmp(fc, "PPLA3", 5)) return 75;
+  if (!strncmp(fc, "PPLA4", 5)) return 70;
+  if (!strncmp(fc, "PPLA", 4)) return 85;
+  if (!strncmp(fc, "ADM2", 4)) return 72;
+  if (!strncmp(fc, "ADM3", 4)) return 65;
+  if (!strncmp(fc, "PPL", 3)) return 10;
+  return 5;
+}
+
+// 查一次：返回级别分，同时带回官方名 / 省份 / 人口
+static int geoOnce(const char* name, float& lat, float& lon, char* nm, size_t nmSize,
+                   char* adm, size_t admSize, long& pop)
 {
   String url = "https://geocoding-api.open-meteo.com/v1/search?name=" + urlEnc(name) +
                "&count=10&language=zh&format=json";
   String body;
-  if (!httpGet(url.c_str(), body, nullptr, 12000)) { Serial.println("geo: http FAIL"); return false; }
+  if (!httpGet(url.c_str(), body, nullptr, 12000)) { Serial.println("geo: http FAIL"); return -1; }
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok) { Serial.println("geo: json FAIL"); return false; }
+  if (deserializeJson(doc, body) != DeserializationError::Ok) { Serial.println("geo: json FAIL"); return -1; }
   JsonArray arr = doc["results"].as<JsonArray>();
-  if (arr.isNull() || arr.size() == 0) { Serial.println("geo: no match"); return false; }
-  // 同名地点很多（「唐山」首条是成都的一个村），取人口最大的那个
+  if (arr.isNull() || arr.size() == 0) return -1;
   JsonObject best = arr[0];
+  int bestRank = -1;
   long bestPop = -1;
   for (JsonObject o : arr) {
-    long pop = o["population"].isNull() ? 0 : o["population"].as<long>();
-    if (pop > bestPop) { bestPop = pop; best = o; }
+    int r = geoRank(o["feature_code"].is<const char*>() ? o["feature_code"].as<const char*>() : "");
+    long p = o["population"].isNull() ? 0 : o["population"].as<long>();
+    if (r > bestRank || (r == bestRank && p > bestPop)) { bestRank = r; bestPop = p; best = o; }
   }
-  if (best["latitude"].isNull() || best["longitude"].isNull()) return false;
+  if (best["latitude"].isNull() || best["longitude"].isNull()) return -1;
   lat = best["latitude"].as<float>();
   lon = best["longitude"].as<float>();
-  Serial.printf("geo: %s -> %s/%s %.2f %.2f pop=%ld\n", name,
-                best["name"].is<const char*>() ? best["name"].as<const char*>() : "?",
-                best["admin1"].is<const char*>() ? best["admin1"].as<const char*>() : "?", lat, lon, bestPop);
+  pop = bestPop;
+  snprintf(nm, nmSize, "%s", best["name"].is<const char*>() ? best["name"].as<const char*>() : name);
+  snprintf(adm, admSize, "%s", best["admin1"].is<const char*>() ? best["admin1"].as<const char*>() : "?");
+  return bestRank;
+}
+
+static bool geocodeCity(const char* name, float& lat, float& lon)
+{
+  char nm[48] = "", adm[40] = "";
+  long pop = 0;
+  float la = 0, lo = 0;
+  int rank = geoOnce(name, la, lo, nm, sizeof(nm), adm, sizeof(adm), pop);
+  if (rank < 0) { Serial.println("geo: no match"); return false; }
+
+  // 只匹配到普通村镇（唐山→四川、承德→吉林 这种）：补个「市」再问一次，
+  // 拿到地级市就用它，否则保留第一次的结果。
+  if (rank <= 10 && strstr(name, "市") == nullptr) {
+    char alt[56];
+    snprintf(alt, sizeof(alt), "%s市", name);
+    char nm2[48] = "", adm2[40] = "";
+    long pop2 = 0;
+    float la2 = 0, lo2 = 0;
+    int rank2 = geoOnce(alt, la2, lo2, nm2, sizeof(nm2), adm2, sizeof(adm2), pop2);
+    if (rank2 > rank) {
+      Serial.printf("geo: %s -> %s/%s (retry, rank %d>%d)\n", name, nm2, adm2, rank2, rank);
+      la = la2; lo = lo2; rank = rank2; pop = pop2;
+      snprintf(nm, sizeof(nm), "%s", nm2);
+      snprintf(adm, sizeof(adm), "%s", adm2);
+    }
+  }
+
+  lat = la; lon = lo;
+  Serial.printf("geo: %s -> %s/%s %.2f %.2f pop=%ld rank=%d\n", name, nm, adm, lat, lon, pop, rank);
   return true;
 }
 
@@ -182,8 +237,8 @@ bool fetchWeather(WxData& w)
   }
   const char* sr = d["sunrise"][0].as<const char*>();
   const char* ss = d["sunset"][0].as<const char*>();
-  if (strlen(sr) >= 16) snprintf(w.sunrise, sizeof(w.sunrise), "%s", sr + 11);
-  if (strlen(ss) >= 16) snprintf(w.sunset, sizeof(w.sunset), "%s", ss + 11);
+  if (sr && strlen(sr) >= 16) snprintf(w.sunrise, sizeof(w.sunrise), "%s", sr + 11);
+  if (ss && strlen(ss) >= 16) snprintf(w.sunset, sizeof(w.sunset), "%s", ss + 11);
   w.uv = d["uv_index_max"][0].as<float>();
   w.pp0 = w.day[0].pp;
 
@@ -229,7 +284,7 @@ static int parseRss(const String& xml, NewsRow* out, int maxN, bool dropChannel)
       int hh = pd.indexOf(':');
       if (hh > 0 && pd.length() > hh + 6 && dropChannel) {
         // "Wed, 26 Nov 2026 17:42:00 +0800" -> 17:42
-        snprintf(out[n].hm, sizeof(out[n].hm), "%s", pd.substring(hh - 2, hh + 3).c_str());
+        snprintf(out[n].hm, sizeof(out[n].hm), "%.5s", pd.substring(hh - 2, hh + 3).c_str());
       } else out[n].hm[0] = 0;
       snprintf(out[n].title, sizeof(out[n].title), "%s", title.c_str());
       n++;
@@ -520,7 +575,8 @@ static bool tileIdxMinute(MktTile& t, const char* code)
   if (d.isNull()) return false;
 
   t.n = 0;
-  for (JsonVariant v : d["data"]["data"].as<JsonArray>()) {
+  JsonArray pts = d["data"]["data"].as<JsonArray>();     // bind first: iterating a temporary trips -Wdangling-reference
+  for (JsonVariant v : pts) {
     const char* s = v.as<const char*>();
     if (!s) continue;
     const char* sp = strchr(s, ' ');
@@ -642,7 +698,8 @@ static bool tileYfMinute(MktTile& t, const char* sym)
   if (q.isNull()) return false;
 
   t.n = 0;
-  for (JsonVariant v : q["close"].as<JsonArray>())
+  JsonArray cl = q["close"].as<JsonArray>();
+  for (JsonVariant v : cl)
     if (!v.isNull() && t.n < 288) t.pts[t.n++] = v.as<float>();
   if (t.n < 2) return false;
 
@@ -650,17 +707,20 @@ static bool tileYfMinute(MktTile& t, const char* sym)
   t.price = r["meta"]["regularMarketPrice"].as<float>();
   if (t.price <= 0) t.price = t.pts[t.n - 1];
   t.hi = t.pts[0]; t.lo = t.pts[0];
-  for (JsonVariant v : q["high"].as<JsonArray>()) {
+  JsonArray hi = q["high"].as<JsonArray>();
+  JsonArray lo = q["low"].as<JsonArray>();
+  for (JsonVariant v : hi) {
     if (v.isNull()) continue;
     float x = v.as<float>();
     if (x > t.hi) t.hi = x;
   }
-  for (JsonVariant v : q["low"].as<JsonArray>()) {
+  for (JsonVariant v : lo) {
     if (v.isNull()) continue;
     float x = v.as<float>();
     if (x < t.lo) t.lo = x;
   }
   if (t.prev <= 0) t.prev = t.pts[0];
+  if (t.prev <= 0) return false;                 // 首根也是空值：算 pct 会除零，直接当这次失败
   t.pct = (t.price - t.prev) / t.prev * 100.0f;
   t.isK = false; t.kn = 0;
   return true;

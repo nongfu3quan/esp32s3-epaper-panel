@@ -24,6 +24,8 @@ static uint8_t gPayBuf = 15;
 
 // WiFi 改配置：Web 写 cfg + 置位，appTask 落盘后重启
 static volatile bool gWifiSaveReq = false;
+// 轮播间隔：只改内存立刻生效，落盘交给 appTask（Web 线程不碰 SD），重启后不丢
+static volatile bool gTurnSaveReq = false;
 
 // 存储面板：目录扫描同样只能在 appTask 里做，结果放这块缓冲区
 static volatile bool gFsReq = false, gFsReady = false, gLogClearReq = false;
@@ -292,50 +294,81 @@ setInterval(function(){if(tab==='st')shot()},10000);
 </script></body></html>)html";
 
 // ---------------------------------------------------------------- BMP 输出
-// 800x480 1bpp，底行在前；planeBW 里 1=白、0=黑，调色板 index0 黑 / index1 白
+// 800x480 1bpp，底行在前；planeBW 里 1=白、0=黑，调色板 index0 黑 / index1 白。
+// 拼成一整块再发：原来 480 次 sendContent（每行一次），现在一次 48 KB。
+static uint8_t* gShotFile = nullptr;             // 62 B 头 + 48 KB 像素，PSRAM
+
 static void handleShot()
 {
   if (!gShotBuf) { web.send(503, "text/plain", "no psram buffer"); return; }
   gShotReady = false;
   gShotReq = true;
   uint32_t t0 = millis();
-  while (!gShotReady && millis() - t0 < 7000) delay(20);
+  // 等 appTask 复制平面；这期间把灯继续跑起来，别让网页点一下灯就僵住
+  while (!gShotReady && millis() - t0 < 7000) { ledTick(); delay(20); }
   // 超时也照发：gShotBuf 里是上一次的快照，宁可给旧帧也别让网页显示破图
   if (!gShotReady) Serial.println("web: shot stale (appTask busy)");
+
+  if (!gShotFile) {
+    gShotFile = (uint8_t*)heap_caps_malloc(SHOT_BYTES + 62, MALLOC_CAP_SPIRAM);
+    if (!gShotFile) { web.send(507, "text/plain", "no psram file buffer"); return; }
+  }
 
   const uint32_t rowB = ROW_B;                    // 100
   const uint32_t imgBytes = rowB * SCR_H;         // 48000
   const uint32_t fileSize = 62 + imgBytes;
-  char hdr[62];
-  memset(hdr, 0, sizeof(hdr));
-  hdr[0] = 'B'; hdr[1] = 'M';
-  auto put32 = [](char* p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF; };
-  auto put16 = [](char* p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; };
-  put32(hdr + 2, fileSize);
-  put32(hdr + 10, 62);                            // 像素数据偏移
-  put32(hdr + 14, 40);                            // BITMAPINFOHEADER
-  put32(hdr + 18, SCR_W);                         // 宽
-  put32(hdr + 22, SCR_H);                         // 高（正数=底行在前）
-  put16(hdr + 26, 1);                             // planes
-  put16(hdr + 28, 1);                             // bpp
-  put32(hdr + 34, imgBytes);
-  put32(hdr + 38, 2835); put32(hdr + 42, 2835);   // 72 dpi
-  put32(hdr + 46, 2);                             // 调色板 2 色
-  hdr[54] = 0; hdr[55] = 0; hdr[56] = 0; hdr[57] = 0;              // 黑
-  hdr[58] = (char)255; hdr[59] = (char)255; hdr[60] = (char)255; hdr[61] = 0; // 白
+  uint8_t* f = gShotFile;
+  memset(f, 0, 62);
+  f[0] = 'B'; f[1] = 'M';
+  auto put32 = [](uint8_t* p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF; };
+  auto put16 = [](uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; };
+  put32(f + 2, fileSize);
+  put32(f + 10, 62);                              // 像素数据偏移
+  put32(f + 14, 40);                              // BITMAPINFOHEADER
+  put32(f + 18, SCR_W);                           // 宽
+  put32(f + 22, SCR_H);                           // 高（正数=底行在前）
+  put16(f + 26, 1);                               // planes
+  put16(f + 28, 1);                               // bpp
+  put32(f + 34, imgBytes);
+  put32(f + 38, 2835); put32(f + 42, 2835);       // 72 dpi
+  put32(f + 46, 2);                               // 调色板 2 色
+  f[54] = 0; f[55] = 0; f[56] = 0; f[57] = 0;                    // 黑
+  f[58] = 255; f[59] = 255; f[60] = 255; f[61] = 0;              // 白
+
+  for (int y = 0; y < SCR_H; y++)                 // 平面第 y 行 -> 文件倒数第 y 行
+    memcpy(f + 62 + (size_t)(SCR_H - 1 - y) * rowB, gShotBuf + (size_t)y * rowB, rowB);
 
   web.setContentLength(fileSize);
   web.send(200, "image/bmp", "");
-  web.sendContent(hdr, sizeof(hdr));
-  for (int y = SCR_H - 1; y >= 0; y--)
-    web.sendContent((const char*)(gShotBuf + (uint32_t)y * rowB), rowB);
+  web.sendContent((const char*)f, fileSize);
   gShotReady = false;
 }
 
 // ---------------------------------------------------------------- 状态
+// 城市名、倒计时名都是用户手输的，里面一个引号就能把整条 JSON 弄坏
+static void jsonEsc(const char* src, char* dst, size_t n)
+{
+  size_t o = 0;
+  if (!src || n == 0) { if (n) dst[0] = 0; return; }
+  for (const char* p = src; *p && o + 7 < n; p++) {
+    unsigned char c = (unsigned char)*p;
+    if (c == '"' || c == '\\') { dst[o++] = '\\'; dst[o++] = (char)c; }
+    else if (c == '\n') { dst[o++] = '\\'; dst[o++] = 'n'; }
+    else if (c == '\r') { dst[o++] = '\\'; dst[o++] = 'r'; }
+    else if (c == '\t') { dst[o++] = '\\'; dst[o++] = 't'; }
+    else if (c < 0x20) { o += (size_t)snprintf(dst + o, n - o, "\\u%04x", c); }
+    else dst[o++] = (char)c;
+  }
+  dst[o] = 0;
+}
+
 static void handleState()
 {
-  char buf[560];
+  char cCity[64], cName[32], cSsid[48];
+  jsonEsc(cfg.city, cCity, sizeof(cCity));
+  jsonEsc(cfg.cdName, cName, sizeof(cName));
+  jsonEsc(cfg.ssid, cSsid, sizeof(cSsid));
+  char buf[640];
   snprintf(buf, sizeof(buf),
            "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
            "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
@@ -344,9 +377,9 @@ static void handleState()
            page, PAGE_NAMES[page], (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
            (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
-           gReadyPage, (unsigned long)(millis() / 1000),
-           cfg.city, (unsigned)cfg.payday, cfg.cdName, cfg.cdDate, cfg.lat, cfg.lon,
-           cfg.ssid, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
+           (int)gReadyPage, (unsigned long)(millis() / 1000),
+           cCity, (unsigned)cfg.payday, cName, cfg.cdDate, cfg.lat, cfg.lon,
+           cSsid, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
   web.send(200, "application/json", buf);
 }
 
@@ -390,7 +423,7 @@ static void handleCd()
   if (dt.length() >= sizeof(gCdDateBuf)) { web.send(400, "text/plain", "date too long"); return; }
 
   snprintf(gCdNameBuf, sizeof(gCdNameBuf), "%s", nm.c_str());
-  snprintf(gCdDateBuf, sizeof(gCdDateBuf), "%s", dt.c_str());
+  snprintf(gCdDateBuf, sizeof(gCdDateBuf), "%.10s", dt.c_str());   // 缓冲只有 11 B：YYYY-MM-DD + NUL
   gPayBuf = (uint8_t)pay;
   gCdApply = web.hasArg("apply") ? (web.arg("apply").toInt() != 0) : true;
   gCdReq = true;
@@ -461,7 +494,7 @@ static void handleFs()
   gFsReady = false;
   gFsReq = true;
   uint32_t t0 = millis();
-  while (!gFsReady && millis() - t0 < 6000) delay(10);
+  while (!gFsReady && millis() - t0 < 6000) { ledTick(); delay(10); }   // 等 appTask，灯照跑
   if (!gFsReady) { web.send(202, "application/json", "{\"items\":null}"); return; }
   web.send(200, "application/json", gFsJson);
 }
@@ -471,7 +504,7 @@ static void handleLogClear()
 {
   gLogClearReq = true;
   uint32_t t0 = millis();
-  while (gLogClearReq && millis() - t0 < 4000) delay(10);
+  while (gLogClearReq && millis() - t0 < 4000) { ledTick(); delay(10); }
   web.send(200, "text/plain", gLogClearReq ? "设备忙，稍后再试" : "日志已清空");
 }
 
@@ -529,6 +562,7 @@ static void webApplyPending()
 
   if (gFsReq) webFsPrepare();
   if (gLogClearReq) { gLogClearReq = false; sdClearLog(); }
+  if (gTurnSaveReq) { gTurnSaveReq = false; cfgSaveSd(); }
 
   if (gCityReq) {
     gCityReq = false;
@@ -539,7 +573,10 @@ static void webApplyPending()
       cfg.lat = lat;
       cfg.lon = lon;
       lastWx = 0;                       // 强制下次进天气页重新拉
+      wxFresh = false;                  // lastWx=0 在开机 10 分钟内骗不过 TTL，这个才稳
+      wxFailAt = 0;                     // 上一次失败也别拦住这次
       bool ok = cfgSaveSd();
+      dropPrefetch();                   // 天气页内容变了，旧预渲染帧不能再顶上来
       if (gCityApply) {
         page = 0;                       // 直接跳到天气页看结果
         skipWait = true;
@@ -556,6 +593,7 @@ static void webApplyPending()
     snprintf(cfg.cdName, sizeof(cfg.cdName), "%s", gCdNameBuf);
     snprintf(cfg.cdDate, sizeof(cfg.cdDate), "%s", gCdDateBuf);
     bool ok = cfgSaveSd();
+    dropPrefetch();                     // 倒计时页内容变了
     if (gCdApply) {                     // 只保存就不动屏，避免改一半就把屏刷一遍
       page = 3;
       skipWait = true;
@@ -588,13 +626,17 @@ static void handleTurn()
   int s = web.hasArg("sec") ? web.arg("sec").toInt() : 0;
   if (s < 30 || s > 3600) { web.send(400, "text/plain", "sec must be 30..3600"); return; }
   cfg.turn = s;
-  char buf[40];
-  snprintf(buf, sizeof(buf), "turn=%d s", s);
+  gTurnSaveReq = true;                  // appTask 里写进 /config.json，重启不丢
+  char buf[48];
+  snprintf(buf, sizeof(buf), "turn=%d s (saved)", s);
   web.send(200, "text/plain", buf);
 }
 
 static void handleRefresh()
 {
+  dropPrefetch();                       // 不留旧帧，否则"刷新"会拿预渲染的旧内容顶上去
+  wxFresh = false;                      // 天气也真刷一遍，不是拿 10 分钟内的旧值重画
+  wxFailAt = 0;
   skipWait = true;
   web.send(200, "text/plain", "redraw");
 }
