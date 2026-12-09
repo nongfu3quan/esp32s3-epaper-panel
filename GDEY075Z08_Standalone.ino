@@ -15,12 +15,14 @@
 #include "fest_solar.h"
 #include "pages75.h"
 #include "sd75.h"
+#include "img75.h"
 #include "bootmsg.h"
 #include "led75.h"
 
-static const int PAGE_COUNT = 6;
+static const int PAGE_COUNT = 7;
+static const int PAGE_IMG = 6;          // 最后一页 = SD 图片页（24 档灰）
 static const uint32_t WEATHER_TTL = 600000;
-static const char* PAGE_NAMES[PAGE_COUNT] = {"weather", "calendar", "market", "countdown", "daily", "global"};
+static const char* PAGE_NAMES[PAGE_COUNT] = {"weather", "calendar", "market", "countdown", "daily", "global", "image"};
 
 static WxData wx;
 static MktTile mktTiles[6];
@@ -210,6 +212,7 @@ static void drawPage(Env& e)
     case 3: pageCountdown(e); break;
     case 4: pageDaily(e); break;
     case 5: pageGlobal(e); break;
+    case PAGE_IMG: break;          // 图片页自己推屏（清场+24 遍），不走这块平面
   }
 }
 
@@ -276,6 +279,7 @@ static void prefetchPage(Env& src)
   Env e = src;
   int saved = page;
   int nxt = (saved + 1) % PAGE_COUNT;
+  if (nxt == PAGE_IMG) { gReadyPage = -1; return; }   // 图片页要自己清场并 24 遍推屏，没法预渲染
   uint32_t t0 = millis();
   page = nxt;
   enterPage(e);                                  // 网络（天气 / 六格 / 新闻）在这一步先花掉
@@ -417,36 +421,52 @@ static void appLoop()
   e.news = news; e.newsN = newsN; e.newsSrc = newsSrc;
   e.quote = quote; e.quoteSrc = quoteSrc;
 
-  bool pre = usePrefetched();          // 有现成的就只拷平面，联网和排版都省了
-  if (!pre) {
-    uint32_t tNet = millis();
-    enterPage(e);
-    e.newsN = newsN;
-    e.newsSrc = newsSrc;
-    e.quote = quote; e.quoteSrc = quoteSrc;
-    Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
-    wipeWhite();
-  }
+  const bool isImg = (page == PAGE_IMG);            // 最后一页：SD 图片，24 档
+  bool pre = isImg ? false : usePrefetched();        // 有现成的就只拷平面，联网和排版都省了
 
-  uint32_t tDraw = millis();
-  gLedPaused = true;                     // 排版读字 / 写卡 / 推屏期间灯不动，别让 RMT 打断 SPI
-  if (!pre) drawPage(e);
-  tDraw = millis() - tDraw;
-  quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
-  uint32_t t0 = millis();
-  Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
-  panelShowBW();
-  Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
-  static uint32_t lastSd = 0, lastGl = 0;
-  Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus sdread=+%lu glyph=+%lu\n", PAGE_NAMES[page],
-                (unsigned long)tDraw, (unsigned long)(millis() - t0), (unsigned long)blackPixels(),
-                (int)pre, (unsigned long)(millis() / 1000),
-                (unsigned long)(gFtSdReads - lastSd), (unsigned long)(gFtGlyphLoads - lastGl));
-  lastSd = gFtSdReads;
-  lastGl = gFtGlyphLoads;
-  sdLogPage(PAGE_NAMES[page], millis() - t0, blackPixels());
-  beat();
-  gLedPaused = false;
+  uint32_t tDraw = 0, tPush = 0;
+  if (isImg) {
+    // 图片页整条链路自己来：三色全刷清场 26 s，然后由浅往深 24 遍，不用 planeBW
+    gLedPaused = true;
+    uint32_t tImg = millis();
+    if (!imgPageShow()) imgFallbackPage();           // /img 里没图就出提示页（普通黑白刷）
+    tDraw = millis() - tImg;
+    gLedPaused = false;
+    Serial.printf("page=image total=%lums ink=%lu\n", (unsigned long)tDraw, (unsigned long)blackPixels());
+    sdLogPage("image", tDraw, blackPixels());
+    beat();
+  } else {
+    if (!pre) {
+      uint32_t tNet = millis();
+      enterPage(e);
+      e.newsN = newsN;
+      e.newsSrc = newsSrc;
+      e.quote = quote; e.quoteSrc = quoteSrc;
+      Serial.printf("page=%s net=%lums\n", PAGE_NAMES[page], (unsigned long)(millis() - tNet));
+      wipeWhite();
+    }
+
+    uint32_t tDraw0 = millis();
+    gLedPaused = true;                     // 排版读字 / 写卡 / 推屏期间灯不动，别让 RMT 打断 SPI
+    if (!pre) drawPage(e);
+    tDraw = millis() - tDraw0;
+    quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
+    uint32_t t0 = millis();
+    Serial.printf("pre-push ink=%lu\n", (unsigned long)blackPixels());
+    panelShowBW();
+    Serial.printf("post-push ink=%lu\n", (unsigned long)blackPixels());
+    tPush = millis() - t0;
+    static uint32_t lastSd = 0, lastGl = 0;
+    Serial.printf("page=%s draw=%lums push=%lums ink=%lu pre=%d t=%lus sdread=+%lu glyph=+%lu\n", PAGE_NAMES[page],
+                  (unsigned long)tDraw, (unsigned long)tPush, (unsigned long)blackPixels(),
+                  (int)pre, (unsigned long)(millis() / 1000),
+                  (unsigned long)(gFtSdReads - lastSd), (unsigned long)(gFtGlyphLoads - lastGl));
+    lastSd = gFtSdReads;
+    lastGl = gFtGlyphLoads;
+    sdLogPage(PAGE_NAMES[page], tPush, blackPixels());
+    beat();
+    gLedPaused = false;
+  }
   ledPulseWhite(120);                   // 白闪一下表示这一页推完了
   beat();
   webShotTake();                        // 网页要快照就趁现在（平面已推完，稳定）
@@ -486,11 +506,13 @@ static void appLoop()
     if (skipWait) { skipWait = false; jumped = true; break; }
     if (WiFi.status() != WL_CONNECTED && !WiFi.isConnected()) wifiJoin(5);
     {                                            // 分钟一变就刷，对齐整分钟（原来 60 s 盲刷会落后近一分钟）
-      time_t tt = time(nullptr);
-      struct tm now;
-      localtime_r(&tt, &now);
-      int mm = now.tm_hour * 60 + now.tm_min;
-      if (mm != gClockMin) { clockTick(now); beat(); }
+      if (!isImg) {                              // 图片页没有时钟窗，局部刷新会把图戳个洞
+        time_t tt = time(nullptr);
+        struct tm now;
+        localtime_r(&tt, &now);
+        int mm = now.tm_hour * 60 + now.tm_min;
+        if (mm != gClockMin) { clockTick(now); beat(); }
+      }
     }
     int remain = secs - s - 1;                 // 这一秒过完还剩几秒
     if (!preDone && remain <= PRE_LEAD) {      // 到点：把下一页整张画进 planeAlt

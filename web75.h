@@ -91,6 +91,7 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
  <button data-k="scr" onclick="tabTo('scr')">屏幕</button>
  <button data-k="led" onclick="tabTo('led')">灯效</button>
  <button data-k="fs" onclick="tabTo('fs')">存储</button>
+ <button data-k="im" onclick="tabTo('im')">图片</button>
 </div>
 
 <div id="p-st">
@@ -174,9 +175,60 @@ td:last-child{text-align:right;color:#666;white-space:nowrap}
  </div>
 </div>
 
+<div id="p-im" style="display:none">
+ <div class="card"><h2>上传照片 → 24 档灰</h2>
+  <input type="file" id="ifile" accept="image/*" multiple>
+  <label>新图默认裁切位置 <span id="ianchv">0.50</span>（0 = 上缘，1 = 下缘）</label>
+  <input type="range" id="ianch" min="0" max="1" step="0.02" value="0.5">
+  <div class="btnrow">
+   <button class="btn" onclick="iAnchor(0)">上</button>
+   <button class="btn" onclick="iAnchor(0.5)">中</button>
+   <button class="btn" onclick="iAnchor(1)">下</button>
+   <button class="btn" onclick="iClear()">清空列表</button>
+  </div>
+  <div class="hint">选图后点缩略图可以拖动、滚轮/按钮缩放，框里看到的就是上屏内容；缩略图本身就是 24 档上屏效果（同一套 2%/99% 拉伸与分档）。</div>
+ </div>
+ <div class="card"><h2>待上传<span class="small" style="float:right" id="icnt">0 张</span></h2>
+  <div id="ilist"></div>
+  <div class="bar" style="margin-top:10px"><s id="ibar" style="width:0"></s></div>
+  <div class="small" id="ilab" style="margin-top:8px">—</div>
+  <div class="btnrow">
+   <button class="btn primary" onclick="iUpload()">转换并上传全部</button>
+   <button class="btn" onclick="imgLs()">刷新 /img</button>
+  </div>
+  <div class="hint">一张约 376 KB。设备正在推图（尤其图片页那 66 秒）时会返回 409，脚本会自动等 15 秒重试，不用管。</div>
+ </div>
+ <div class="card"><h2>卡上 /img<span class="small" style="float:right" id="istn">—</span></h2>
+  <div class="small" id="ist" style="margin-bottom:8px">—</div>
+  <div class="net" style="padding:0 0 10px"><div style="flex:1" class="small" id="fixlbl">当前：随机</div>
+   <button class="btn" onclick="iUnfix()">取消固定</button></div>
+  <table id="istt"></table>
+  <div class="hint">「固定」= 图片页永远只出这一张；取消固定就回到每轮随机。固定状态断电后失效，重启恢复随机。</div>
+ </div>
+</div>
+
+<div id="crop" style="display:none;position:fixed;inset:0;background:rgba(10,10,12,.94);z-index:99;overflow:auto">
+ <div style="max-width:860px;margin:0 auto;padding:12px 12px 24px">
+  <div style="display:flex;justify-content:space-between;align-items:center;color:#eee;font-size:13px;margin:4px 0 8px">
+   <span id="cropname">裁切</span><span id="czoomv">1.00×</span>
+  </div>
+  <canvas id="cvc" width="800" height="480" style="width:100%;display:block;background:#000;border-radius:10px;touch-action:none"></canvas>
+  <div class="small" style="color:#aaa;margin-top:6px">拖动 = 移动；滚轮 = 缩放；框内即上屏的 800×480。</div>
+  <div class="btnrow" style="margin-top:10px">
+   <button class="btn" onclick="czoom(1.25)">＋放大</button>
+   <button class="btn" onclick="czoom(0.8)">－缩小</button>
+   <button class="btn" onclick="cfill()">铺满</button>
+   <button class="btn" onclick="cwhole()">整图</button>
+   <button class="btn" onclick="creset()">复位</button>
+   <button class="btn primary" onclick="cok()">确定</button>
+   <button class="btn" onclick="cclose()">取消</button>
+  </div>
+ </div>
+</div>
+
 <div id="msg"></div>
 <script>
-var PAGES=['天气','日历','行情','倒计时','金句','热点'];
+var PAGES=['天气','日历','行情','倒计时','金句','热点','图片'];
 var COLORS=[['255,0,0','红'],['0,255,0','绿'],['0,0,255','蓝'],['255,120,0','橙'],['150,0,255','紫'],['255,255,255','白']];
 var tab='st';
 function q(s){return document.querySelector(s)}
@@ -185,9 +237,10 @@ function act(u,t){fetch(u).then(function(r){return r.text()}).then(function(x){t
 function tabTo(k){
  tab=k;var i,bs=q('#tabs').children;
  for(i=0;i<bs.length;i++)bs[i].className=(bs[i].getAttribute('data-k')===k?'on':'');
- ['st','wx','cd','scr','led','fs'].forEach(function(x){q('#p-'+x).style.display=(x===k?'block':'none')});
+ ['st','wx','cd','scr','led','fs','im'].forEach(function(x){q('#p-'+x).style.display=(x===k?'block':'none')});
  if(k==='st')shot();
  if(k==='fs')fsLoad();
+ if(k==='im')imgLs();
 }
 function shot(){q('#shot').src='/api/shot?t='+Date.now()}
 function card(k,v){return '<div class="kv"><i>'+k+'</i><b>'+v+'</b></div>'}
@@ -210,7 +263,7 @@ function poll(){
 }
 function render(s){
  q('#cards').innerHTML=
-  card('当前页',PAGES[s.page]+'　'+(s.page+1)+'/6')+
+  card('当前页',PAGES[s.page]+'　'+(s.page+1)+'/'+PAGES.length)+
   card('网络',s.ssid+' · '+s.rssi+' dBm')+
   card('IP',s.ip)+
   card('翻页间隔',s.turn+' 秒')+
@@ -284,6 +337,226 @@ function logClear(){
  if(!confirm('清空 /boot.log 和 /boot.log.1？'))return;
  fetch('/api/log/clear').then(function(r){return r.text()}).then(function(x){toast(x);setTimeout(fsLoad,1200)}).catch(function(e){toast('失败 '+e)});
 }
+// ---- 图片上传：网页里裁切 + 灰度 + 打包 8 位 BMP（设备只收成品）
+var REF=[0.209,0.241,0.271,0.303,0.343,0.370,0.404,0.425,0.466,0.504,0.541,0.564,0.586,0.609,0.626,0.643,0.718,0.740,0.762,0.800,0.834,0.873,0.921,0.952,1.000];
+var IMGS=[],iBusy=false;
+function pad2(n){return n<10?'0'+n:''+n}
+function slug(s){var r=s.replace(/\.[^.]+$/,'').replace(/[^A-Za-z0-9_-]/g,'').substring(0,20);return r||'img'}
+function iLut(lo,hi){
+ var cut=[],i,lut=new Uint8Array(256);
+ for(i=0;i<24;i++)cut.push((REF[i]+REF[i+1])/2);
+ for(var v=0;v<256;v++){var L=(v-lo)/Math.max(1,hi-lo);if(L<0)L=0;if(L>1)L=1;
+  var lv=0;for(i=0;i<24;i++)if(L>=cut[i])lv=i+1;lut[v]=Math.round(REF[lv]*255)}
+ return lut
+}
+// 和固件 imgLoad 一致的 2%/99% 分位拉伸：两端口径一字不差，预览才可信
+function iStat(g){
+ var h=new Uint32Array(256),i,c=0,t=g.length,lo=0,hi=255,got=false;
+ for(i=0;i<t;i++)h[g[i]]++;
+ var c2=(t*2/100)|0,c99=(t*99/100)|0;
+ for(i=0;i<256;i++){c+=h[i];if(!got&&c>=c2){lo=i;got=true}if(c>=c99){hi=i;break}}
+ if(hi<=lo){lo=0;hi=255}
+ return {lo:lo,hi:hi}
+}
+// 初始裁切：短边铺满 800×480，按锚点 a 决定竖直位置
+function iFit(it){
+ var k=Math.max(800/it.bm.width,480/it.bm.height);
+ it.ck=k;
+ it.cx=(800-it.bm.width*k)/2;
+ it.cy=(480-it.bm.height*k)*(it.ay==null?it.a:it.ay);
+}
+// 按 it.ck / it.cx / it.cy 裁成 800×480 并算灰度
+function iCrop(it){
+ var c=document.createElement('canvas');c.width=800;c.height=480;
+ var x=c.getContext('2d',{willReadFrequently:true});
+ x.fillStyle='#fff';x.fillRect(0,0,800,480);
+ x.drawImage(it.bm,it.cx,it.cy,it.bm.width*it.ck,it.bm.height*it.ck);
+ var d=x.getImageData(0,0,800,480).data,g=new Uint8Array(384000),i,v=0;
+ for(i=0;i<d.length;i+=4){g[v++]=(d[i]*30+d[i+1]*59+d[i+2]*11)/100|0}
+ var cv={g:g},st=iStat(g);
+ cv.lo=st.lo;cv.hi=st.hi;
+ return cv
+}
+function iPrev(cv){
+ var lut=iLut(cv.lo,cv.hi),c=document.createElement('canvas');c.width=800;c.height=480;
+ var x=c.getContext('2d'),im=x.createImageData(800,480),d=im.data,i;
+ for(i=0;i<384000;i++){var y=lut[cv.g[i]];d[i*4]=y;d[i*4+1]=y;d[i*4+2]=y;d[i*4+3]=255}
+ x.putImageData(im,0,0);
+ var s=document.createElement('canvas');s.width=200;s.height=120;
+ s.getContext('2d').drawImage(c,0,0,200,120);
+ return s.toDataURL('image/png')
+}
+function iBmp(g){
+ var size=1078+384000,b=new Uint8Array(size),o=0,i,y,x;
+ function u8(v){b[o++]=v&255}
+ function u16(v){b[o++]=v&255;b[o++]=(v>>8)&255}
+ function u32(v){b[o++]=v&255;b[o++]=(v>>8)&255;b[o++]=(v>>16)&255;b[o++]=(v>>24)&255}
+ u8(66);u8(77);u32(size);u16(0);u16(0);u32(1078);
+ u32(40);u32(800);u32(480);u16(1);u16(8);u32(0);u32(384000);u32(2835);u32(2835);u32(256);u32(256);
+ for(i=0;i<256;i++){b[o++]=i;b[o++]=i;b[o++]=i;b[o++]=0}
+ for(y=479;y>=0;y--){var r=y*800;for(x=0;x<800;x++)b[o++]=g[r+x]}
+ return b
+}
+function iUpdate(it){
+ if(!it.bm){iRender();return}
+ if(!it.ck)iFit(it);
+ var cv=iCrop(it);
+ it.g=cv.g;it.pv=iPrev(cv);it.ok=0;
+ iRender();
+}
+function iRender(){
+ var h='';
+ IMGS.forEach(function(it,i){
+  h+='<div class="net" style="align-items:flex-start">';
+  h+=it.pv?'<img src="'+it.pv+'" onclick="iEdit('+i+')" style="width:120px;border:1px solid #e2e2dd;border-radius:8px;cursor:zoom-in">'
+          :'<div style="width:120px;height:72px;border:1px solid #e2e2dd;border-radius:8px;line-height:72px;text-align:center;font-size:12px;color:#999">转换中</div>';
+  h+='<div style="flex:1;min-width:0;margin-left:10px">';
+  h+='<div class="small" style="word-break:break-all">'+pad2(i+1)+'. '+it.name+'</div>';
+  h+='<div class="btnrow" style="margin-top:6px">';
+  h+='<button class="btn" style="padding:6px 10px" onclick="iEdit('+i+')">放大/裁切</button>';
+  h+='<button class="btn" style="padding:6px 10px" onclick="iDrop('+i+')">移除</button>';
+  h+='</div>';
+  h+='<div class="small">'+(it.ok?'已上传':'待上传')+(it.ck?' · '+it.ck.toFixed(2)+'×':'')+'</div>';
+  h+='</div></div>';
+ });
+ q('#ilist').innerHTML=h||'<div class="small" style="padding:8px 0">还没有选图</div>';
+ q('#icnt').textContent=IMGS.length+' 张';
+}
+function iDrop(i){IMGS.splice(i,1);iRender()}
+function iAnchor(v){q('#ianch').value=v;q('#ianchv').textContent=v.toFixed(2)}
+function iClear(){IMGS=[];iRender();q('#ibar').style.width='0';q('#ilab').textContent='—'}
+// ---- 裁切器：拖动平移、滚轮/按钮缩放，框内即上屏 800×480
+var CE=null,ck=1,cox=0,coy=0,cdrag=null;
+function cdraw(){
+ if(!CE)return;
+ var cv=q('#cvc'),x=cv.getContext('2d');
+ x.setTransform(1,0,0,1,0,0);
+ x.fillStyle='#111';x.fillRect(0,0,800,480);
+ x.save();x.beginPath();x.rect(0,0,800,480);x.clip();
+ x.drawImage(CE.bm,cox,coy,CE.bm.width*ck,CE.bm.height*ck);
+ x.restore();
+ var base=Math.max(800/CE.bm.width,480/CE.bm.height);
+ q('#czoomv').textContent=(ck/base).toFixed(2)+'×';
+ q('#cropname').textContent=CE.name;
+}
+function iEdit(i){
+ var it=IMGS[i];
+ if(!it)return;
+ if(!it.bm){toast('还在解码，等一下');return}
+ CE=it;
+ if(!it.ck)iFit(it);
+ ck=it.ck;cox=it.cx;coy=it.cy;
+ q('#crop').style.display='block';
+ cdraw();
+}
+function czoomAt(f,mx,my){
+ if(!CE)return;
+ var base=Math.max(800/CE.bm.width,480/CE.bm.height);
+ var k2=Math.min(base*12,Math.max(base*0.12,ck*f));
+ if(k2===ck)return;
+ cox=mx-(mx-cox)*(k2/ck);coy=my-(my-coy)*(k2/ck);ck=k2;
+ cdraw();
+}
+function czoom(f){czoomAt(f,400,240)}
+function cfill(){if(!CE)return;var k=Math.max(800/CE.bm.width,480/CE.bm.height);ck=k;cox=(800-CE.bm.width*k)/2;coy=(480-CE.bm.height*k)/2;cdraw()}
+function cwhole(){if(!CE)return;var k=Math.min(800/CE.bm.width,480/CE.bm.height);ck=k;cox=(800-CE.bm.width*k)/2;coy=(480-CE.bm.height*k)/2;cdraw()}
+function creset(){if(!CE)return;iFit(CE);ck=CE.ck;cox=CE.cx;coy=CE.cy;cdraw()}
+function cok(){
+ if(!CE)return;
+ CE.ck=ck;CE.cx=cox;CE.cy=coy;
+ var cv=iCrop(CE);
+ CE.g=cv.g;CE.pv=iPrev(cv);CE.ok=0;
+ iRender();cclose();toast('裁切已应用，记得上传');
+}
+function cclose(){q('#crop').style.display='none';CE=null}
+(function(){
+ var cv=q('#cvc');
+ cv.addEventListener('pointerdown',function(e){
+  if(!CE)return;cdrag={x:e.clientX,y:e.clientY,cx:cox,cy:coy};
+  try{cv.setPointerCapture(e.pointerId)}catch(_){}
+ });
+ cv.addEventListener('pointermove',function(e){
+  if(!cdrag||!CE)return;
+  var r=cv.getBoundingClientRect(),s=800/Math.max(1,r.width);
+  cox=cdrag.cx+(e.clientX-cdrag.x)*s;
+  coy=cdrag.cy+(e.clientY-cdrag.y)*s;
+  cdraw();
+ });
+ function up(){cdrag=null}
+ cv.addEventListener('pointerup',up);
+ cv.addEventListener('pointercancel',up);
+ cv.addEventListener('wheel',function(e){
+  if(!CE)return;
+  e.preventDefault();
+  var r=cv.getBoundingClientRect();
+  var mx=(e.clientX-r.left)*800/Math.max(1,r.width);
+  var my=(e.clientY-r.top)*480/Math.max(1,r.height);
+  czoomAt(e.deltaY<0?1.15:1/1.15,mx,my);
+ },{passive:false});
+})();
+q('#ianch').oninput=function(){q('#ianchv').textContent=(+this.value).toFixed(2)};
+q('#ifile').onchange=function(e){
+ var a=+q('#ianch').value;
+ [].forEach.call(e.target.files,function(f){
+  var it={name:f.name,a:a,ok:0};
+  IMGS.push(it);iRender();
+  createImageBitmap(f).then(function(bm){it.bm=bm;iFit(it);iUpdate(it)})
+   .catch(function(){toast('解码失败：'+f.name)});
+ });
+ e.target.value='';
+};
+function iUpload(){
+ if(iBusy){toast('正在上传，等它跑完');return}
+ if(!IMGS.length){toast('先选图');return}
+ iBusy=true;
+ var i=0,tryN=0;
+ function step(){
+  if(i>=IMGS.length){iBusy=false;q('#ilab').textContent='全部完成';q('#ibar').style.width='100%';toast('上传完成');setTimeout(imgLs,600);return}
+  var it=IMGS[i];
+  if(!it.g){i++;setTimeout(step,0);return}
+  q('#ilab').textContent='上传 '+(i+1)+'/'+IMGS.length+' · '+it.name;
+  q('#ibar').style.width=(i/IMGS.length*100).toFixed(1)+'%';
+  var nm=pad2(i+1)+'_'+slug(it.name)+'.bmp';
+  fetch('/api/put',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Name':nm},body:new Blob([iBmp(it.g)],{type:'application/octet-stream'})})
+   .then(function(r){return r.text().then(function(t){return{s:r.status,t:t}})})
+   .then(function(o){
+    if(o.s===200){it.ok=1;i++;tryN=0;iRender();step()}
+    else if(o.s===409||o.s===503){tryN++;if(tryN>8){toast('设备一直忙，跳过');i++;tryN=0;step()}else{q('#ilab').textContent='设备忙，15 秒后重试…';setTimeout(step,15000)}}
+    else{toast('失败 '+o.s+'：'+o.t);i++;tryN=0;step()}
+   }).catch(function(e){toast('网络失败');i++;tryN=0;step()});
+ }
+ step();
+}
+function imgLs(tryN){
+ tryN=tryN||0;
+ fetch('/api/img').then(function(r){return r.json()}).then(function(o){
+  if(!o||!o.items){
+   q('#ist').textContent='板子忙（正在推页），重试中…'+(tryN?' '+tryN:'');
+   if(tryN<6)setTimeout(function(){imgLs(tryN+1)},8000);
+   else q('#ist').textContent='板子一直忙，等这页推完再点刷新';
+   return}
+  q('#istn').textContent=o.n+' 张';
+  q('#ist').textContent='/img 共 '+o.n+' 张 · '+sz(o.used);
+  q('#fixlbl').textContent=o.fix?('当前：固定 '+o.fix):'当前：随机';
+  var h='';o.items.forEach(function(x){
+   h+='<tr><td>'+x.n+'</td><td>'+sz(x.s)+'</td><td style="white-space:nowrap">'
+    +'<button class="btn" style="padding:5px 9px" onclick="iFix(\''+x.n+'\')">'+(o.fix===x.n?'已固定':'固定')+'</button> '
+    +'<button class="btn" style="padding:5px 9px" onclick="iDel(\''+x.n+'\')">删除</button></td></tr>';
+  });
+  q('#istt').innerHTML=h;
+ }).catch(function(){q('#ist').textContent='读取失败'});
+}
+function iFix(n){
+ fetch('/api/fix?name='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('固定失败')});
+}
+function iUnfix(){
+ fetch('/api/fix?name=0').then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('取消失败')});
+}
+function iDel(n){
+ if(!confirm('删除卡上的 '+n+' ？'))return;
+ fetch('/api/del?name='+encodeURIComponent(n)).then(function(r){return r.text()}).then(function(t){toast(t);imgLs()}).catch(function(){toast('删除失败')});
+}
+
 q('#turn').oninput=function(){q('#turnv').textContent=this.value};
 q('#turn').onchange=function(){act('/api/turn?sec='+this.value,'翻页间隔 '+this.value+' 秒')};
 q('#bright').oninput=function(){q('#brightv').textContent=this.value};
@@ -298,8 +571,58 @@ setInterval(function(){if(tab==='st')shot()},10000);
 // 拼成一整块再发：原来 480 次 sendContent（每行一次），现在一次 48 KB。
 static uint8_t* gShotFile = nullptr;             // 62 B 头 + 48 KB 像素，PSRAM
 
+// 图片页不画 planeBW（数据在 24 档级号表里），快照就单独合一张 400x240 8 位灰图，
+// 按 REF 表把级号还原成亮度，和屏上看到的是一个意思。
+#define PREV_W 400
+#define PREV_H 240
+static uint8_t* gPrevFile = nullptr;
+
+static void sendImgPreview()
+{
+  const uint32_t off = 1078;                       // 14+40+1024
+  const uint32_t rowB = PREV_W;
+  const uint32_t imgBytes = rowB * PREV_H;         // 96000
+  const uint32_t fileSize = off + imgBytes;
+  if (!gPrevFile) {
+    gPrevFile = (uint8_t*)heap_caps_malloc(fileSize, MALLOC_CAP_SPIRAM);
+    if (!gPrevFile) { web.send(507, "text/plain", "no psram preview"); return; }
+  }
+  uint8_t* f = gPrevFile;
+  memset(f, 0, off);
+  f[0] = 'B'; f[1] = 'M';
+  auto p32 = [](uint8_t* p, uint32_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; p[2] = (v >> 16) & 0xFF; p[3] = (v >> 24) & 0xFF; };
+  auto p16 = [](uint8_t* p, uint16_t v) { p[0] = v & 0xFF; p[1] = (v >> 8) & 0xFF; };
+  p32(f + 2, fileSize);
+  p32(f + 10, off);
+  p32(f + 14, 40);
+  p32(f + 18, PREV_W);
+  p32(f + 22, PREV_H);                             // 正高度 = 底行在前
+  p16(f + 26, 1);
+  p16(f + 28, 8);
+  p32(f + 34, imgBytes);
+  p32(f + 38, 2835); p32(f + 42, 2835);
+  p32(f + 46, 256);                                // 调色板 256 级灰
+  p32(f + 50, 0);
+  for (int i = 0; i < 256; i++) {
+    f[54 + i * 4] = (uint8_t)i; f[55 + i * 4] = (uint8_t)i;
+    f[56 + i * 4] = (uint8_t)i; f[57 + i * 4] = 0;
+  }
+  for (int y = 0; y < PREV_H; y++) {
+    uint8_t* row = f + off + (size_t)(PREV_H - 1 - y) * rowB;
+    const uint8_t* src = gImgLv + (size_t)(y * 2) * IMG_W;   // 2x2 取左上，400x240
+    for (int x = 0; x < PREV_W; x++) {
+      uint8_t lv = src[x * 2];
+      row[x] = (lv >= 24) ? 255 : (uint8_t)(IMG_REF[lv] * 255.0f);
+    }
+  }
+  web.setContentLength(fileSize);
+  web.send(200, "image/bmp", "");
+  web.sendContent((const char*)f, fileSize);
+}
+
 static void handleShot()
 {
+  if (page == PAGE_IMG && gImgLv) { sendImgPreview(); return; }
   if (!gShotBuf) { web.send(503, "text/plain", "no psram buffer"); return; }
   gShotReady = false;
   gShotReq = true;
@@ -364,22 +687,23 @@ static void jsonEsc(const char* src, char* dst, size_t n)
 
 static void handleState()
 {
-  char cCity[64], cName[32], cSsid[48];
+  char cCity[64], cName[32], cSsid[48], cFix[40];
   jsonEsc(cfg.city, cCity, sizeof(cCity));
   jsonEsc(cfg.cdName, cName, sizeof(cName));
   jsonEsc(cfg.ssid, cSsid, sizeof(cSsid));
-  char buf[640];
+  jsonEsc(gImgForce, cFix, sizeof(cFix));
+  char buf[720];
   snprintf(buf, sizeof(buf),
            "{\"page\":%d,\"name\":\"%s\",\"turn\":%u,\"rssi\":%d,\"ip\":\"%s\","
            "\"bright\":%u,\"free\":%u,\"ink\":%lu,\"pre\":%d,\"up\":%lu,"
            "\"city\":\"%s\",\"pay\":%u,\"cdn\":\"%s\",\"cdd\":\"%s\",\"lat\":%.3f,\"lon\":%.3f,"
-           "\"ssid\":\"%s\",\"sdt\":%llu,\"sdu\":%llu}",
+           "\"ssid\":\"%s\",\"fix\":\"%s\",\"sdt\":%llu,\"sdu\":%llu}",
            page, PAGE_NAMES[page], (unsigned)cfg.turn, (int)WiFi.RSSI(),
            WiFi.localIP().toString().c_str(), (unsigned)gLedBright,
            (unsigned)ESP.getFreeHeap(), (unsigned long)blackPixels(),
            (int)gReadyPage, (unsigned long)(millis() / 1000),
            cCity, (unsigned)cfg.payday, cName, cfg.cdDate, cfg.lat, cfg.lon,
-           cSsid, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
+           cSsid, cFix, (unsigned long long)gSdTotal, (unsigned long long)gSdUsed);
   web.send(200, "application/json", buf);
 }
 
@@ -508,6 +832,233 @@ static void handleLogClear()
   web.send(200, "text/plain", gLogClearReq ? "设备忙，稍后再试" : "日志已清空");
 }
 
+// ---------------------------------------------------------------- 图片上传（/img）
+// 上传直接落盘：SD 走 ESP-IDF VFS FAT，跨任务调用内部有互斥锁，不会和 appTask
+// 的字形读取打架（只会互相等一会儿）。先写 .part，收完校验合格才 rename 成 .bmp，
+// 这样 imgPick() 永远不会枚举到半截文件。判据和 imgLoad() 一字不差：
+// 800x480、未压缩(comp=0)、8 位或 24 位、文件长度正好等于头偏移+像素字节。
+#define UP_DIR IMG_DIR          // "/img"，定义在 img75.h
+
+static volatile bool gUpActive = false;
+static volatile bool gImgReq = false, gImgReady = false;
+static volatile bool gDelReq = false;            // 删除请求（由 appTask 落地）
+static String gDelName;
+static bool gDelOk = false;
+static char gImgJson[2000] = "";
+
+static File   gUpFile;
+static String gUpTmp, gUpDst, gUpName;
+static uint32_t gUpGot = 0, gUpWant = 0;
+static uint8_t gUpHdr[54];
+static int  gUpHdrN = 0;
+static bool gUpBad = false, gUpSaved = false;
+
+// 收包期间一块 SD 都不碰：整套 BMP 先落在 PSRAM，收完再一次性写盘。
+// 否则 appTask 的字形读卡会把 VFS 锁按住好几秒，TCP 窗口一停 readBytes 就返回 0。
+#define UP_CAP (400 * 1024)
+static uint8_t* gUpBuf = nullptr;
+
+static String upSafeName(const String& raw)
+{
+  String n;
+  int dot = raw.lastIndexOf('.');
+  String base = (dot > 0) ? raw.substring(0, dot) : raw;
+  for (size_t i = 0; i < base.length() && n.length() < 28; i++) {
+    char c = base[i];
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '_' || c == '-') n += c;
+  }
+  if (!n.length()) n = "img";
+  return n + ".bmp";
+}
+
+static bool upCheckHeader()
+{
+  if (gUpHdrN < 54) return false;
+  const uint8_t* h = gUpHdr;
+  if (h[0] != 'B' || h[1] != 'M') return false;
+  uint32_t off  = (uint32_t)h[10] | ((uint32_t)h[11] << 8) | ((uint32_t)h[12] << 16) | ((uint32_t)h[13] << 24);
+  uint32_t fsz  = (uint32_t)h[2]  | ((uint32_t)h[3]  << 8) | ((uint32_t)h[4]  << 16) | ((uint32_t)h[5]  << 24);
+  int32_t  w    = (int32_t)((uint32_t)h[18] | ((uint32_t)h[19] << 8) | ((uint32_t)h[20] << 16) | ((uint32_t)h[21] << 24));
+  int32_t  hh   = (int32_t)((uint32_t)h[22] | ((uint32_t)h[23] << 8) | ((uint32_t)h[24] << 16) | ((uint32_t)h[25] << 24));
+  uint16_t bpp  = (uint16_t)(h[28] | (h[29] << 8));
+  uint32_t comp = (uint32_t)h[30];
+  if (w != SCR_W || (hh != SCR_H && hh != -SCR_H) || comp != 0 || (bpp != 8 && bpp != 24)) return false;
+  uint32_t need = off + (uint32_t)SCR_W * (bpp / 8) * SCR_H;
+  if (fsz != need) return false;
+  gUpWant = need;
+  return gUpGot == need;
+}
+
+static void upFinish(bool ok)
+{
+  if (gUpFile) { gUpFile.close(); }
+  gUpActive = false;
+  gUpSaved = false;
+  if (!ok) {
+    if (gUpTmp.length() && SD.exists(gUpTmp)) SD.remove(gUpTmp);
+    Serial.printf("img up: FAIL %s (%lu/%lu bytes)\n", gUpTmp.c_str(),
+                  (unsigned long)gUpGot, (unsigned long)gUpWant);
+    return;
+  }
+  // 校验通过才落盘：一次写完，避免边收边写被 appTask 的读卡拖断
+  SD.remove(gUpTmp);
+  File f = SD.open(gUpTmp, FILE_WRITE);
+  if (!f) {
+    Serial.printf("img up: open FAIL %s\n", gUpTmp.c_str());
+    return;
+  }
+  size_t wr = f.write(gUpBuf, gUpGot);
+  f.close();
+  if (wr != gUpGot) {
+    Serial.printf("img up: write short %lu/%lu\n", (unsigned long)wr, (unsigned long)gUpGot);
+    SD.remove(gUpTmp);
+    return;
+  }
+  SD.remove(gUpDst);                       // 同名覆盖
+  if (SD.rename(gUpTmp, gUpDst)) {
+    gUpSaved = true;
+    Serial.printf("img up: %s ok %lu bytes\n", gUpDst.c_str(), (unsigned long)gUpGot);
+  } else {
+    Serial.printf("img up: rename FAIL %s\n", gUpDst.c_str());
+    SD.remove(gUpTmp);
+  }
+}
+
+static void handlePutData()
+{
+  // 只走 raw body（Content-Type 不是 multipart 时 WebServer 走 raw 分支，
+  // 1436 B 一块直接 readBytes 出来，比逐字节解析 multipart 快一个数量级）。
+  if (!web.hasRaw()) return;
+  HTTPRaw& r = web.raw();
+  if (r.status == RAW_START) {
+    gUpActive = true; gUpBad = false; gUpSaved = false;
+    gUpGot = 0; gUpHdrN = 0; gUpWant = 0;
+    if (!gUpBuf) gUpBuf = (uint8_t*)heap_caps_malloc(UP_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!gUpBuf) { gUpBad = true; Serial.println("img up: no psram buffer"); }
+    web.client().setTimeout(3000);         // 收包期间给足 TCP 等待，别 1 s 就判死
+    String nm = web.hasHeader("X-Name") ? web.header("X-Name") : String("");
+    gUpName = upSafeName(nm);
+    gUpTmp = String(UP_DIR) + "/" + gUpName + ".part";
+    gUpDst = String(UP_DIR) + "/" + gUpName;
+  } else if (r.status == RAW_WRITE) {
+    if (gUpBuf && !gUpBad) {
+      size_t n = r.currentSize;
+      if (gUpGot + n > UP_CAP) { gUpBad = true; }
+      else { memcpy(gUpBuf + gUpGot, r.buf, n); gUpGot += n; }
+    }
+  } else if (r.status == RAW_END) {
+    bool ok = false;
+    if (!gUpBad && gUpBuf && gUpGot) {
+      gUpHdrN = gUpGot < 54 ? (int)gUpGot : 54;
+      memcpy(gUpHdr, gUpBuf, gUpHdrN);
+      ok = upCheckHeader();
+    }
+    upFinish(ok);
+  } else {
+    upFinish(false);                       // ABORTED
+  }
+}
+
+static void handlePutDone()
+{
+  if (!gUpSaved) {
+    char b[110];
+    snprintf(b, sizeof(b), "reject %lu/%lu bytes (need 800x480 8/24bit uncompressed BMP)",
+             (unsigned long)gUpGot, (unsigned long)gUpWant);
+    web.send(400, "text/plain", b);
+    return;
+  }
+  char b[96];
+  snprintf(b, sizeof(b), "ok %s %lu bytes", gUpName.c_str(), (unsigned long)gUpGot);
+  web.send(200, "text/plain", b);
+}
+
+// 只在 appTask 里扫 /img，结果给网页
+static void webImgPrepare()
+{
+  gImgReq = false;
+  if (gDelReq) {                                 // 删除也在这里做，SD 只在 appTask 里碰
+    gDelReq = false;
+    String p = String(UP_DIR) + "/" + gDelName;
+    gDelOk = SD.exists(p) && SD.remove(p);
+    Serial.printf("web: del %s -> %d\n", p.c_str(), (int)gDelOk);
+  }
+  File d = SD.open(UP_DIR);
+  String items;
+  int n = 0;
+  uint64_t sum = 0;
+  if (d && d.isDirectory()) {
+    for (File e = d.openNextFile(); e; e = d.openNextFile()) {
+      if (!e.isDirectory()) {
+        String nm = imgBaseName(e.name());
+        if (imgIsBmp(nm) && n < 40) {
+          if (n) items += ",";
+          items += "{\"n\":\"" + nm + "\",\"s\":" + String((unsigned long)e.size()) + "}";
+          sum += e.size();
+          n++;
+        }
+      }
+      e.close();
+    }
+    d.close();
+  }
+  String fix = String(gImgForce);                     // 当前固定显示的那张，空 = 随机
+  fix.replace("\"", "_"); fix.replace("\\", "_");
+  String o = "{\"n\":" + String(n) + ",\"used\":" + String((unsigned long long)sum) +
+             ",\"fix\":\"" + fix + "\",\"items\":[" + items + "]}";
+  snprintf(gImgJson, sizeof(gImgJson), "%s", o.c_str());
+  gImgReady = true;
+  Serial.printf("web: img %d bmp, %llu bytes\n", n, (unsigned long long)sum);
+}
+
+static void handleImgList()
+{
+  gImgReady = false;
+  gImgReq = true;
+  uint32_t t0 = millis();
+  while (!gImgReady && millis() - t0 < 6000) { ledTick(); delay(10); }
+  if (!gImgReady) { web.send(202, "application/json", "{\"items\":null}"); return; }
+  web.send(200, "application/json", gImgJson);
+}
+
+static void handleImgDel()
+{
+  String nm = web.hasArg("name") ? web.arg("name") : String("");
+  nm.replace("\\", ""); nm.replace("/", "");
+  if (!imgIsBmp(nm) || nm.length() > 40) { web.send(400, "text/plain", "bad name"); return; }
+  gDelName = nm;
+  gDelOk = false;
+  gImgReady = false;
+  gDelReq = true;
+  gImgReq = true;
+  uint32_t t0 = millis();
+  while (!gImgReady && millis() - t0 < 6000) { ledTick(); delay(10); }
+  if (!gImgReady) { web.send(202, "text/plain", "板子忙，稍后再删"); return; }
+  char b[80];
+  snprintf(b, sizeof(b), "%s %s", gDelOk ? "已删除" : "删除失败", nm.c_str());
+  web.send(200, "text/plain; charset=utf-8", b);
+}
+
+// 图片页显示哪张：固定某张（写 gImgForce，掉电前一直有效）或切回随机
+static void handleFix()
+{
+  String v = web.hasArg("name") ? web.arg("name") : String("");
+  v.trim();
+  v.replace("\\", ""); v.replace("/", "");
+  if (v.length() == 0 || v == "0") {
+    gImgForce[0] = 0;
+    web.send(200, "text/plain; charset=utf-8", "已切回随机");
+    return;
+  }
+  if (!imgIsBmp(v) || v.length() > 31) { web.send(400, "text/plain; charset=utf-8", "bad name"); return; }
+  strncpy(gImgForce, v.c_str(), 31);
+  gImgForce[31] = 0;
+  char b[80];
+  snprintf(b, sizeof(b), "已固定 %s", gImgForce);
+  web.send(200, "text/plain; charset=utf-8", b);
+}
+
 // ---------------------------------------------------------------- WiFi
 static void handleWifiScan()
 {
@@ -561,6 +1112,7 @@ static void webApplyPending()
   }
 
   if (gFsReq) webFsPrepare();
+  if (gImgReq) webImgPrepare();
   if (gLogClearReq) { gLogClearReq = false; sdClearLog(); }
   if (gTurnSaveReq) { gTurnSaveReq = false; cfgSaveSd(); }
 
@@ -613,7 +1165,12 @@ static void webApplyPending()
 static void handlePage()
 {
   int n = web.hasArg("n") ? web.arg("n").toInt() : 0;
-  if (n < 1 || n > PAGE_COUNT) { web.send(400, "text/plain", "n must be 1..6"); return; }
+  if (n < 1 || n > PAGE_COUNT) { web.send(400, "text/plain", "n out of range"); return; }
+  if (web.hasArg("img")) {                    // 调试：强制图片页出指定那张
+    String v = web.arg("img");
+    if (v.length() == 0 || v == "0") gImgForce[0] = 0;
+    else { strncpy(gImgForce, v.c_str(), 31); gImgForce[31] = 0; }
+  }
   page = n - 1;
   skipWait = true;
   char buf[40];
@@ -689,6 +1246,8 @@ static void webBegin()
   gSdTotal = SD.totalBytes();
   gSdUsed  = SD.usedBytes();
   gSdStatAt = millis();
+  static const char* upKeys[] = {"X-Name"};
+  web.collectHeaders(upKeys, 1);
   web.on("/", handleRoot);
   web.on("/api/state", handleState);
   web.on("/api/shot", handleShot);
@@ -703,6 +1262,10 @@ static void webBegin()
   web.on("/api/wifi/scan", handleWifiScan);
   web.on("/api/wifi/connect", handleWifiConnect);
   web.on("/api/fs", handleFs);
+  web.on("/api/img", handleImgList);
+  web.on("/api/del", handleImgDel);
+  web.on("/api/fix", handleFix);
+  web.on("/api/put", HTTP_POST, handlePutDone, handlePutData);
   web.on("/api/log/clear", handleLogClear);
   web.onNotFound([]() { web.send(404, "text/plain", "404"); });
   web.begin();
