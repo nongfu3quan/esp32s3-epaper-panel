@@ -152,47 +152,28 @@ void pasteIcon(const char* name, int cx, int cy, int size)
 
 
 // ---------------------------------------------------------------- text (FreeType)
-// ---------------------------------------------------------------- text (FreeType)
 // 字号只保留 8 档：14 / 16 / 20 / 22 / 30 / 48 / 122 / 232，正文用思源黑体（SD 卡上 Regular+Bold 两份）。
+// 名字就是真实字号 + B(bold) / G(grey)：以前有 38 个名字却只有 15 组参数，
+// 而且名不符实（F24B 其实是 22 px、F56 其实是 48 px、N160 其实是 122 px），排版时很容易选错。
 struct Fnt { uint8_t px; uint8_t bold; uint8_t grey; };
 
-static const Fnt F12   = {14, 0, 0};
 static const Fnt F14   = {14, 0, 0};
-static const Fnt F15   = {16, 0, 0};
-static const Fnt F15G  = {16, 0, 1};
 static const Fnt F16   = {16, 0, 0};
 static const Fnt F16G  = {16, 0, 1};
 static const Fnt F20   = {20, 0, 0};
 static const Fnt F20G  = {20, 0, 1};
-static const Fnt G21   = {20, 0, 0};
 static const Fnt F22   = {22, 0, 0};
 static const Fnt F22G  = {22, 0, 1};
-static const Fnt F22DG = {22, 1, 1};
-static const Fnt F24B  = {22, 1, 0};
-static const Fnt F26B  = {22, 1, 0};
-static const Fnt F26S  = {22, 1, 0};
-static const Fnt F28B  = {30, 1, 0};
+static const Fnt F22B  = {22, 1, 0};
+static const Fnt F22BG = {22, 1, 1};
 static const Fnt F30   = {30, 0, 0};
-static const Fnt F30B  = {30, 1, 0};
 static const Fnt F30G  = {30, 0, 1};
-static const Fnt F34   = {30, 0, 0};
-static const Fnt F34B  = {30, 1, 0};
-static const Fnt F38B  = {30, 1, 0};
+static const Fnt F30B  = {30, 1, 0};
 static const Fnt F48   = {48, 0, 0};
-static const Fnt F48B  = {48, 1, 0};
 static const Fnt F48G  = {48, 0, 1};
-static const Fnt F52   = {48, 0, 0};
-static const Fnt F56   = {48, 0, 0};
-static const Fnt F64   = {48, 0, 0};
-static const Fnt L15B  = {16, 1, 0};
-static const Fnt L15BG = {16, 1, 1};
-static const Fnt N46   = {48, 1, 0};
-static const Fnt N54   = {48, 1, 0};
-static const Fnt N58   = {48, 1, 0};
-static const Fnt N76   = {48, 1, 0};
-static const Fnt N122  = {122, 1, 0};
-static const Fnt N160  = {122, 1, 0};
-static const Fnt N232  = {232, 1, 0};
+static const Fnt F48B  = {48, 1, 0};
+static const Fnt N122B = {122, 1, 0};
+static const Fnt N232B = {232, 1, 0};
 
 static uint32_t cpDecode(const char*& p)
 {

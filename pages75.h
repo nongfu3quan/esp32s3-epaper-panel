@@ -34,17 +34,17 @@ static void drawHeader(const struct tm& t, bool withClock = true, int ruleY = 50
 {
   char buf[180];
   snprintf(buf, sizeof(buf), "%s", cfg.city);
-  drawText(16, 4 - gDy, buf, F28B, CB);
+  drawText(16, 4 - gDy, buf, F30B, CB);
 
   char lunar[40] = "";
   lunarMonthDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, lunar, sizeof(lunar));
   snprintf(buf, sizeof(buf), "%d/%02d/%02d  星期%s  农历%s", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, WEEK_CN7[t.tm_wday], lunar);
-  int dx = 16 + textWidth(cfg.city, F28B) + 28;
-  drawText(dx, 4 - gDy, buf, F28B, CB);
+  int dx = 16 + textWidth(cfg.city, F30B) + 28;
+  drawText(dx, 4 - gDy, buf, F30B, CB);
 
   if (withClock) {
     snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
-    drawText(784, 2 - gDy, buf, N46, CB, 2);
+    drawText(784, 2 - gDy, buf, F48B, CB, 2);
   }
   hLine(16, 784, ruleY - gDy, CB, 1);
 }
@@ -111,8 +111,8 @@ void pageWeather(const Env& e)
   char buf[64];
   int temp = (int)lroundf(w.temp);
   snprintf(buf, sizeof(buf), "%d", temp);
-  int tw = textWidth(buf, N122);
-  drawText(16, 76, buf, N122, CB);
+  int tw = textWidth(buf, N122B);
+  drawText(16, 76, buf, N122B, CB);
   ring(16 + tw + 16, 104, 18, 10, CB);      // degree mark, drawn as a ring so it can be any size
 
   snprintf(buf, sizeof(buf), "体感 %d°", (int)lroundf(w.feels));
@@ -167,7 +167,7 @@ void pageWeather(const Env& e)
     int lx = cols[i & 1];
     int y = sy + (i / 2) * ch;
     drawText(lx, y, cells[i].lab, F16G, CG);
-    drawText(lx, y + 24, cells[i].val, F26B, CB);
+    drawText(lx, y + 24, cells[i].val, F22B, CB);
   }
 
   // seven-day row
@@ -175,7 +175,7 @@ void pageWeather(const Env& e)
   const float cellw = (784 - 16) / 7.0f;
   // 温度行：七天统一用同一档字号。以前逐格自动缩，谁的字串长谁就掉到更小更细的一档，
   // 「11°/-1°」这类就明显和邻居不是一个字体；现在先算七格都能放下的最大档，再一律用它。
-  static const Fnt* const tf[6] = {&F38B, &F34B, &F30, &F26S, &F22, &F16};
+  static const Fnt* const tf[6] = {&F30B, &F30B, &F30, &F22B, &F22, &F16};
   // 温度墨迹垂直居中于「图标底 374」和「天气行顶 432」之间：中心 ~403
   static const int ty[6] = {395, 399, 403, 407, 411, 417};
   char dayBuf[7][16];
@@ -207,8 +207,8 @@ void pageWeather(const Env& e)
     drawText(x + ((int)cellw - tw) / 2, ty[pick], dayBuf[i], *tf[pick], CB);
 
     const char* wt = WMO_CN(w.day[i].code);          // 图标下面一行改成天气，不再显示降水概率
-    int ww = textWidth(wt, F15G);
-    drawText(x + ((int)cellw - ww) / 2, 446, wt, F15G, CG);
+    int ww = textWidth(wt, F16G);
+    drawText(x + ((int)cellw - ww) / 2, 446, wt, F16G, CG);
   }
 }
 
@@ -267,10 +267,10 @@ void pageCalendar(const Env& e)
     bool today = (day == e.now.tm_mday);
     char nb[12];
     snprintf(nb, sizeof(nb), "%d", day);
-    int tw = textWidth(nb, F38B);
+    int tw = textWidth(nb, F30B);
     int nx = cx - tw / 2;
     if (today) fillRect(nx - 14, oy - 4, tw + 28, 64, CB);   // 左右各多留 2 px，"廿三" 不贴块边
-    drawText(nx, oy, nb, F38B, today ? CW : CB);
+    drawText(nx, oy, nb, F30B, today ? CW : CB);
 
     LunarDay L;
     char lab[48] = "";
@@ -289,7 +289,7 @@ void pageCalendar(const Env& e)
       else lunarDayCn(L.ld, lab, sizeof(lab));
     }
     if (lab[0]) {
-      const Fnt& lf = today ? L15B : (hi ? L15B : L15BG);
+      const Fnt& lf = today ? F22B : (hi ? F22B : F16G);
       int lw = textWidth(lab, lf);
       drawText(cx - lw / 2, oy + 40, lab, lf, today ? CW : (hi ? CB : CG));
     }
@@ -394,7 +394,7 @@ void pageMarket(const Env& e)
 
     if (up) fillRect(x0, y0, CWd, 22, CB);           // 通栏黑条，不留白缝
     int fg = up ? CW : CB;
-    drawText(x0 + 8, y0 + 2, t.name, L15B, fg);       // 墨迹 y0+5..y0+19，条内上下各留 3–5 px
+    drawText(x0 + 8, y0 + 2, t.name, F22B, fg);       // 墨迹 y0+5..y0+19，条内上下各留 3–5 px
 
     char b[24];
     if (t.price > 0) snprintf(b, sizeof(b), "%.*f", t.dec, t.price);
@@ -517,11 +517,11 @@ void pageCountdown(const Env& e)
   // left block: the PC composes label / number / unit / date on a scratch canvas
   // (number baseline 250, unit +14 right, label baseline 45, date baseline 302),
   // crops to the ink box and centres it at (206, 274). Do the same maths here.
-  const Fnt* numF = &N232;
+  const Fnt* numF = &N232B;
   int nw = textWidth(buf, *numF);
   int unitW = textWidth("天", F48);
-  if (nw + 14 + unitW > 372) { numF = &N160; }
-  const int ascN2 = (numF == &N232) ? 188 : 130;
+  if (nw + 14 + unitW > 372) { numF = &N122B; }
+  const int ascN2 = (numF == &N232B) ? 188 : 130;
   nw = textWidth(buf, *numF);
   unitW = textWidth("天", F48);
   snprintf(chgbuf, sizeof(chgbuf), "%02d/%02d 周%s", main.m, main.d,
@@ -552,11 +552,11 @@ void pageCountdown(const Env& e)
     int ry = 76 + (i - 1) * 99;
     drawText(426, ry, ev[i].label, F22G, CG);
     snprintf(buf, sizeof(buf), "%d", ev[i].days);
-    drawText(426, ry + 28, buf, N54, CB);
-    int w = textWidth(buf, N54);
+    drawText(426, ry + 28, buf, F48B, CB);
+    int w = textWidth(buf, F48B);
     drawText(426 + w + 6, ry + 50, "天", F22G, CG);
     snprintf(buf, sizeof(buf), "%02d/%02d", ev[i].m, ev[i].d);
-    drawText(784, ry + 40, buf, F26S, CB, 2);
+    drawText(784, ry + 40, buf, F22B, CB, 2);
   }
 }
 
@@ -623,7 +623,7 @@ static int wrapInk(const char* seg, char out[][64], int maxLines, int maxW, cons
 // 卡上只有 48 / 30 / 22 三档实字。行高必须跟着真实字号走，不能再沿用 PC 的
 // 64/56/52 行高，否则 48 px 的字会按 89 px 行距排，块整体下沉、上下空一大截。
 struct QTier { const Fnt* f; int lh; };
-static const QTier QTIER[3] = {{&F48B, 66}, {&F30B, 42}, {&F24B, 31}};
+static const QTier QTIER[3] = {{&F48B, 66}, {&F30B, 42}, {&F22B, 31}};
 
 bool quoteDrawable(const char* s)
 {
@@ -773,11 +773,11 @@ void pageGlobal(const Env& e)
   for (int i = 0; i < n; i++) {
     int y = top + (int)(i * rh);
     snprintf(buf, sizeof(buf), "%02d", i + 1);
-    drawText(16, y + 2, buf, F26B, CB);
+    drawText(16, y + 2, buf, F22B, CB);
     char t[96];
-    fitEllipsis(e.news[i].title, t, sizeof(t), 645, G21);
-    drawText(70, y + 6, t, G21, CB);
-    if (e.news[i].hm[0]) drawText(784, y + 10, e.news[i].hm, F15G, CG, 2);
+    fitEllipsis(e.news[i].title, t, sizeof(t), 645, F20);
+    drawText(70, y + 6, t, F20, CB);
+    if (e.news[i].hm[0]) drawText(784, y + 10, e.news[i].hm, F16G, CG, 2);
     if (i) hLine(16, 784, y - 1, CG, 1);
   }
 }

@@ -48,24 +48,8 @@ void panelWipeWhite()
   bwRefresh(true);
 }
 
-// On-board "temperature": this panel's FPC has NO SDO pin (spec p8: only
-// SCL/SDA for SPI, TSCL/TSDA are for an EXTERNAL sensor), so 0x40 temperature
-// read over SPI returns nothing usable. Fall back to the ESP32-S3 internal
-// sensor (MCU junction temp, sits well above ambient).
-// Field calibration: bare die read 38 C while the room was 20 C (idle, stable),
-// so a fixed -18 offset brings the reading back to ambient. Load changes shift
-// it by a few degrees; edit kOffsetC to re-calibrate.
-static const int kOffsetC = -18;
-
-int panelTempC(uint8_t* rawOut = nullptr)
-{
-  float t = temperatureRead();
-  int r = (int)lroundf(t);
-  if (rawOut) *rawOut = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
-  r += kOffsetC;
-  if (r < -20 || r > 90) return -99;
-  return r;
-}
+// (温度探针 panelTempC 已删：这块 FPC 没有 SDO，SPI 读不出温度，退化成 MCU 结温 + 固定偏移，
+//  而且全工程没有任何一处调用它——留着只是一段每次编译都要过的死代码。)
 
 
 // Draw the freshly rendered page (K1/W1).

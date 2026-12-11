@@ -74,6 +74,22 @@ static bool httpGet(const char* url, String& body, const char* referer = nullptr
   return ok;
 }
 
+// 取一次 JSON：body + 建树。四个行情拉取器以前各抄一遍这三行。
+static bool httpJson(const char* url, JsonDocument& doc, int timeout = 12000)
+{
+  String body;
+  if (!httpGet(url, body, nullptr, timeout)) return false;
+  return deserializeJson(doc, body) == DeserializationError::Ok;
+}
+
+// 同上，但带字段过滤（yahoo 一次给几十 KB，不滤会吃光堆）
+static bool httpJsonF(const char* url, JsonDocument& doc, JsonDocument& filter, int timeout = 15000)
+{
+  String body;
+  if (!httpGet(url, body, nullptr, timeout)) return false;
+  return deserializeJson(doc, body, DeserializationOption::Filter(filter)) == DeserializationError::Ok;
+}
+
 // ---------------------------------------------------------------- geocode
 // 网页里填城市名 -> open-meteo 的 geocoding API，返回首个匹配点的经纬度
 static String urlEnc(const char* s)
@@ -566,11 +582,8 @@ static void tileFinishK(MktTile& t)
 // ---------------------------------------------------------------- tencent index
 static bool tileIdxMinute(MktTile& t, const char* code)
 {
-  String body;
-  if (!httpGet((String("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=") + code).c_str(),
-               body, nullptr, 12000)) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, body)) return false;
+  if (!httpJson((String("https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=") + code).c_str(), doc)) return false;
   JsonVariant d = doc["data"][code];
   if (d.isNull()) return false;
 
@@ -596,11 +609,9 @@ static bool tileIdxMinute(MktTile& t, const char* code)
 
 static bool tileIdxDaily(MktTile& t, const char* code)
 {
-  String body;
-  if (!httpGet((String("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=") + code +
-                ",day,,,30,qfq").c_str(), body, nullptr, 12000)) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, body)) return false;
+  if (!httpJson((String("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=") + code +
+                 ",day,,,30,qfq").c_str(), doc)) return false;
   JsonArray arr = doc["data"][code]["day"].as<JsonArray>();
   if (arr.isNull()) arr = doc["data"][code]["qfqday"].as<JsonArray>();
   if (arr.isNull()) return false;
@@ -681,9 +692,6 @@ static bool tileOkx(MktTile& t, const char* inst, bool daily)
 static bool tileYfMinute(MktTile& t, const char* sym)
 {
   String url = String("https://query1.finance.yahoo.com/v8/finance/chart/") + sym + "?range=1d&interval=5m";
-  String body;
-  if (!httpGet(url.c_str(), body, nullptr, 15000)) return false;
-
   JsonDocument doc, f;
   JsonObject fr = f.to<JsonObject>();
   fr["chart"]["result"][0]["meta"]["regularMarketPrice"] = true;
@@ -691,7 +699,7 @@ static bool tileYfMinute(MktTile& t, const char* sym)
   fr["chart"]["result"][0]["indicators"]["quote"][0]["close"] = true;
   fr["chart"]["result"][0]["indicators"]["quote"][0]["high"] = true;
   fr["chart"]["result"][0]["indicators"]["quote"][0]["low"] = true;
-  if (deserializeJson(doc, body, DeserializationOption::Filter(f))) return false;
+  if (!httpJsonF(url.c_str(), doc, f)) return false;
 
   JsonObject r = doc["chart"]["result"][0];
   JsonObject q = r["indicators"]["quote"][0];
@@ -729,16 +737,13 @@ static bool tileYfMinute(MktTile& t, const char* sym)
 static bool tileYfDaily(MktTile& t, const char* sym)
 {
   String url = String("https://query1.finance.yahoo.com/v8/finance/chart/") + sym + "?range=3mo&interval=1d";
-  String body;
-  if (!httpGet(url.c_str(), body, nullptr, 15000)) return false;
-
   JsonDocument doc, f;
   JsonObject fr = f.to<JsonObject>();
   fr["chart"]["result"][0]["indicators"]["quote"][0]["open"] = true;
   fr["chart"]["result"][0]["indicators"]["quote"][0]["high"] = true;
   fr["chart"]["result"][0]["indicators"]["quote"][0]["low"] = true;
   fr["chart"]["result"][0]["indicators"]["quote"][0]["close"] = true;
-  if (deserializeJson(doc, body, DeserializationOption::Filter(f))) return false;
+  if (!httpJsonF(url.c_str(), doc, f)) return false;
 
   JsonObject q = doc["chart"]["result"][0]["indicators"]["quote"][0];
   if (q.isNull()) return false;
