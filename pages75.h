@@ -1,9 +1,10 @@
-// Six pages laid out with the exact geometry of the PC carousel scripts, so the
+// Seven pages laid out with the exact geometry of the PC carousel scripts, so the
 // standalone board looks like the serial build it replaces.
 #pragma once
 #include "gfx75.h"
 #include "lunar.h"
 #include "net75.h"
+#include "alm75.h"
 
 struct Env {
   struct tm now;
@@ -13,6 +14,7 @@ struct Env {
   const char* newsSrc;
   String quote;
   String quoteSrc;         // 关键词版接口给的出处，空则不画
+  AlmData* alm = nullptr;  // 黄历页数据（第 7 页）
 };
 
 
@@ -298,6 +300,108 @@ void pageCalendar(const Env& e)
   // 黄历（宜/忌）已撤掉，回到做黄历之前的版式：日期区到 448，下方留白
 }
 
+// ---------------------------------------------------------------- almanac（第 7 页）
+// 左栏农历大日 + 干支节气；右栏三行六格 + 彭祖百忌；下半 宜 / 忌 两栏；页脚吉神 / 凶煞。
+// 与其它页同一套几何：drawHeader 页眉、16/20/22/30 字号、16..784 边界、1 px 细线。
+static int almWrap(const char* items, const Fnt& f, int maxW, char out[4][120], int maxLines)
+{
+  char buf[220];
+  copyUtf8(buf, sizeof(buf), items);
+  int n = 0;
+  out[0][0] = 0;
+  char* p = buf;
+  while (*p) {
+    char* sp = strchr(p, ' ');
+    size_t len = sp ? (size_t)(sp - p) : strlen(p);
+    char w[40] = "";
+    size_t cl = len < sizeof(w) - 1 ? len : sizeof(w) - 1;
+    memcpy(w, p, cl); w[cl] = 0;
+    char trial[160];
+    if (out[n][0]) snprintf(trial, sizeof(trial), "%s %s", out[n], w);
+    else           snprintf(trial, sizeof(trial), "%s", w);
+    if (out[n][0] && textWidth(trial, f) > maxW) {
+      if (n + 1 >= maxLines) return -1;          // 放不下：让调用方降一档字号
+      n++;
+      copyUtf8(out[n], 120, w);
+    } else copyUtf8(out[n], 120, trial);
+    p += len;
+    if (*p == ' ') p++;
+  }
+  return n + 1;
+}
+
+static void almBand(int x0, int x1, int y0, const char* tag, const char* items)
+{
+  fillRect(x0, y0, 36, 36, CB);
+  drawText(x0 + (36 - textWidth(tag, F30B)) / 2, y0 + 3, tag, F30B, CW);
+
+  char lines[4][120];
+  const Fnt* f = &F22B;
+  int n = almWrap(items, *f, x1 - (x0 + 52), lines, 3);
+  if (n < 0) { f = &F20; n = almWrap(items, *f, x1 - (x0 + 52), lines, 3); }
+  if (n < 0) { f = &F16; n = almWrap(items, *f, x1 - (x0 + 52), lines, 3); }
+  if (n < 0) n = 3;                              // 仍然放不下就画三行，多的截掉
+  for (int i = 0; i < n; i++)
+    drawText(x0 + 52, y0 + 6 + i * (f->px + 12), lines[i], *f, CB);
+}
+
+// 超宽自动降档：九字串（冲兔（乙卯）煞东这类）在 F22B 下会顶到 784
+static void drawFit(int x, int y, const char* s, int maxW, int c)
+{
+  static const Fnt* const fs[3] = {&F22B, &F20, &F16};
+  for (int i = 0; i < 3; i++)
+    if (textWidth(s, *fs[i]) <= maxW) { drawText(x, y, s, *fs[i], c); return; }
+  drawText(x, y, s, F16, c);
+}
+
+void pageAlmanac(const Env& e)
+{
+  canvasClear(CW);
+  drawHeader(e.now);
+
+  if (!e.alm || !e.alm->ok) {
+    drawText(16, 116, "黄历没取到", F30B, CB);
+    drawText(16, 164, "接口盒子没回数据，下一轮翻到再试", F20, CB);
+    return;
+  }
+  const AlmData& A = *e.alm;
+
+  // 左栏
+  drawText(16, 76,  A.nyue,  F30B, CB);
+  drawText(16, 112, A.nri,   N122B, CB);
+  drawText(18, 246, A.gz,    F22,  CB);
+  drawText(18, 270, A.jieqi, F20,  CB);
+
+  // 右栏：三行六格（标签 16 / 值 22B）
+  drawText(340, 76,  "值神", F16, CB);
+  drawFit(340, 96,  A.zhishen, 214, CB);
+  drawText(566, 76,  "冲煞", F16, CB);
+  drawFit(566, 96,  A.chong, 214, CB);
+  drawText(340, 130, "建除", F16, CB);
+  drawFit(340, 150, A.jianchu, 214, CB);
+  drawText(566, 130, "五行", F16, CB);
+  drawFit(566, 150, A.wuxing, 214, CB);
+  drawText(340, 184, "星宿", F16, CB);
+  drawFit(340, 204, A.xiu, 214, CB);
+  drawText(566, 184, "生肖", F16, CB);
+  drawFit(566, 204, A.shengxiao, 214, CB);
+
+  drawText(340, 238, "彭祖百忌", F16, CB);
+  drawFit(424, 234, A.pengzu, 356, CB);
+
+  hLine(16, 784, 300, CB, 1);
+
+  // 下半：宜 / 忌
+  almBand(16, 396, 310, "宜", A.yi);
+  almBand(412, 784, 310, "忌", A.ji);
+
+  // 页脚
+  drawText(16, 414, "吉神宜趋", F16, CB);
+  drawText(96, 415, A.jishen, F16, CB);
+  drawText(16, 432, "凶煞宜忌", F16, CB);
+  drawText(96, 433, A.xiongsha, F16, CB);
+}
+
 // ---------------------------------------------------------------- market (six tiles)
 // 3x2 表格，每格：名称 + 现价 / 分时线或 30 日 K / 最低 · 涨跌幅 · 最高。
 // 上涨整条表头反白，涨跌幅前带矢量三角（不依赖字库里有没有 ▲▼）。
@@ -439,17 +543,6 @@ static int daysUntil(const struct tm& now, int y, int m, int d)
   return (int)(b - a);
 }
 
-static int paydayOf(int y, int m)
-{
-  int d = (cfg.payday >= 1 && cfg.payday <= 28) ? (int)cfg.payday : 15;
-  int wd = weekdayOf(y, m, d);
-  // pull back to Friday, but never below the 1st (payday 1 on a weekend has no
-  // room to move; leaving it put beats producing day 0 / -1)
-  if (wd == 6 && d > 1) d -= 1;          // Saturday -> Friday
-  else if (wd == 0 && d > 2) d -= 2;     // Sunday -> Friday
-  return d;
-}
-
 static int nextSpringFestival(const struct tm& now, int& y, int& m, int& d)
 {
   int ly = now.tm_year + 1900, lm = now.tm_mon + 1, ld = now.tm_mday;
@@ -470,11 +563,8 @@ void pageCountdown(const Env& e)
   int y = e.now.tm_year + 1900, m = e.now.tm_mon + 1;
   int dim = daysInMonth(y, m);
   int lastY = y, lastM = m, lastD = dim;
-  int payY = y, payM = m, payD = paydayOf(y, m);
-  if (e.now.tm_mday > payD) {
-    payM++; if (payM > 12) { payM = 1; payY++; }
-    payD = paydayOf(payY, payM);
-  }
+  int payY, payM, payD;
+  nextPayday(y, m, e.now.tm_mday, cfg.payday, payY, payM, payD);
   // next Saturday
   int wd = (e.now.tm_wday + 6) % 7;          // Monday=0
   int delta = (5 - wd + 7) % 7;
@@ -487,12 +577,15 @@ void pageCountdown(const Env& e)
 
   // 自定义倒计时：配了 cd_date 就用它（已过期则忽略），否则沿用「元旦」
   char cdLabel[16];
-  snprintf(cdLabel, sizeof(cdLabel), "%s", cfg.cdName[0] ? cfg.cdName : "元旦");
+  strcpy(cdLabel, "元旦");
   int cdY = y + 1, cdM = 1, cdD = 1;
   if (cfg.cdDate[0]) {
     int py = 0, pm = 0, pdd = 0;
     if (sscanf(cfg.cdDate, "%d-%d-%d", &py, &pm, &pdd) == 3 && pm >= 1 && pm <= 12 && pdd >= 1 && pdd <= 31 &&
-        daysUntil(e.now, py, pm, pdd) >= 0) { cdY = py; cdM = pm; cdD = pdd; }
+        daysUntil(e.now, py, pm, pdd) >= 0) {
+      cdY = py; cdM = pm; cdD = pdd;
+      copyUtf8(cdLabel, sizeof(cdLabel), cfg.cdName[0] ? cfg.cdName : "倒计时");
+    }
   }
 
   CDEvent ev[5] = {
@@ -790,5 +883,3 @@ void pageGlobal(const Env& e)
 // probe2 194044
 // probe3 194846
 // incr probe 211531
-
-

@@ -175,58 +175,7 @@ static const Fnt F48B  = {48, 1, 0};
 static const Fnt N122B = {122, 1, 0};
 static const Fnt N232B = {232, 1, 0};
 
-static uint32_t cpDecode(const char*& p)
-{
-  uint8_t c = (uint8_t)*p++;
-  if (!c) return 0;
-  if (c < 0x80) return c;
-  // continuation bytes must exist and be 10xxxxxx; a byte-truncated string must
-  // not send us walking past the NUL
-  if ((c & 0xE0) == 0xC0) {
-    uint8_t c1 = (uint8_t)*p;
-    if ((c1 & 0xC0) != 0x80) return 0;
-    p++;
-    return ((uint32_t)(c & 0x1F) << 6) | (c1 & 0x3F);
-  }
-  if ((c & 0xF0) == 0xE0) {
-    uint8_t c1 = (uint8_t)*p, c2 = (uint8_t)p[1];
-    if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return 0;
-    p += 2;
-    return ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(c1 & 0x3F) << 6) | (c2 & 0x3F);
-  }
-  if ((c & 0xF8) == 0xF0) {
-    uint8_t c1 = (uint8_t)*p, c2 = (uint8_t)p[1], c3 = (uint8_t)p[2];
-    if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return 0;
-    p += 3;
-    return ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(c1 & 0x3F) << 12) |
-           ((uint32_t)(c2 & 0x3F) << 6) | (c3 & 0x3F);
-  }
-  return 0;                                   // stray continuation byte
-}
-
-// snprintf cuts on a byte boundary, which can leave half a Chinese character at
-// the end. Trim the tail back to the last complete UTF-8 sequence.
-static inline void utf8FixTail(char* s)
-{
-  size_t n = strlen(s);
-  while (n > 0 && ((uint8_t)s[n - 1] & 0xC0) == 0x80) n--;
-  if (n == 0) return;
-  uint8_t c = (uint8_t)s[n - 1];
-  int need = 1;
-  if ((c & 0xE0) == 0xC0) need = 2;
-  else if ((c & 0xF0) == 0xE0) need = 3;
-  else if ((c & 0xF8) == 0xF0) need = 4;
-  int have = 1;
-  for (const char* p = s + n; *p && have < need; p++) have++;
-  if (have < need) s[n - 1] = 0;
-}
-
-static inline void copyUtf8(char* dst, size_t n, const char* src)
-{
-  snprintf(dst, n, "%s", src);
-  utf8FixTail(dst);
-}
-
+#include "utf8_75.h"
 
 bool textAllGlyphs(const char* s, const Fnt& f)
 {
@@ -261,7 +210,3 @@ void strInk(const char* s, const Fnt& f, int x, int y, int* bl, int* bt, int* br
 {
   ftInkBox(s, f.px, x, y, bl, bt, br, bb, f.bold != 0);
 }
-
-
-
-

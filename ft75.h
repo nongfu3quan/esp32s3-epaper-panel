@@ -22,5 +22,4 @@ void ftDraw(int x, int yBase, const char* s, int px, int color,
 // 以 (x, yTop) 为字框顶算墨迹包围盒（与旧位图字同一套坐标约定）
 void ftInkBox(const char* s, int px, int x, int yTop, int* bl, int* bt, int* br, int* bb,
               bool bold = false);
-
-
+void ftCloseSd();

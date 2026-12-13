@@ -1,0 +1,19 @@
+{
+  "ssid": "YOUR_SSID",
+  "pass": "YOUR_PASSWORD",
+  "city": "秦皇岛",
+  "lat": 39.94,
+  "lon": 119.60,
+  "mode": 0,
+  "page_mask": 127,
+  "pmask_v2": 1,
+  "p_seq": "0,6,1,2,3,4,5",
+  "turn": 180,
+  "img_every": 600,
+  "img_fix": "",
+  "payday": 15,
+  "cd_name": "",
+  "cd_date": "",
+  "apihz_id": "",
+  "apihz_key": ""
+}

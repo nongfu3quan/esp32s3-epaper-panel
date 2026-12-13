@@ -61,7 +61,7 @@ void panelShowBW()
 // Only the clock box, ~1.5-2 s.
 void panelShowClock(int x, int y, int w, int h)
 {
-  static uint8_t sub[128 * 64];              // 128 x 64 = one clock box, 8 KB
+  static uint8_t sub[(128 / 8) * 64];        // 1bpp，128×64 只需 1024 字节
   size_t stride = (size_t)(w / 8);
   if (stride * (size_t)h > sizeof(sub)) return;
   for (int r = 0; r < h; r++)

@@ -12,10 +12,15 @@
 #include <freetype/internal/ftstream.h>   // FT_StreamRec / FT_Stream_IoFunc
 
 #include "ft75.h"
+#include "lru75.h"
+#include "utf8_75.h"
+#include "sdguard75.h"
+#include <new>
 
 // ---- 供 ftsystem.c 使用的 PSRAM 分配器（extern C，符号必须与 C 侧一致）
 extern "C" void* ft_psram_alloc(long size)
 {
+  if (size <= 0) return nullptr;
   if (size <= 2048) {                       // CFF 每字几十次小分配，走内部 RAM 快得多
     void* q = malloc((size_t)size);
     if (q) return q;
@@ -31,6 +36,7 @@ extern "C" void ft_psram_free(void* block)
 }
 extern "C" void* ft_psram_realloc(void* block, long size)
 {
+  if (size <= 0) { ft_psram_free(block); return nullptr; }
   if (!block) return ft_psram_alloc(size);
   // 小对象当初走的是内部 RAM，这里不能再硬指定 SPIRAM，否则等于强行搬家，
   // PSRAM 紧张时直接返回 NULL 让 FreeType 报内存错。要求"任意可分配区"即可。
@@ -40,16 +46,18 @@ extern "C" void* ft_psram_realloc(void* block, long size)
 }
 
 // ---- SD 分页缓存：FreeType 每次只读几十字节，直接落 SD 会被 remount 拖死。
-// tag = faceId * PB_STRIDE + 块号，两个字体文件共用一份缓存不会串味。
+// 块号和字体 ID 组合为键，两个字体共用一个缓存。
 #define PC_BLOCKS 384          // 1.5 MB 分页缓存（PSRAM 有 6 MB 空闲）：字形在 TTC 里按 gid 聚簇，
                            // 缓存越大，翻页时越少重新落盘
 #define PC_SIZE   4096
-#define PB_STRIDE 8192            // 每份字体最多 8192 块（128 MB），足够
 
-struct PBlock { uint32_t tag; uint32_t used; uint32_t len; uint8_t data[PC_SIZE]; };
-
-static PBlock*  pcBlk = nullptr;
-static uint32_t pcTick = 0;
+struct PBlock { uint32_t len; uint8_t data[PC_SIZE]; };
+struct FontPages {
+  LruIndex<PC_BLOCKS, 512> index;
+  PBlock blocks[PC_BLOCKS];
+  uint8_t scratch[PC_SIZE];  // 读完才覆盖旧槽，失败不会留下带旧键的半块新数据
+};
+static FontPages* pages = nullptr;
 static File     gFile[2];
 static bool     gFileOpen[2] = {false, false};
 static bool   (*gSdReboot)() = nullptr;
@@ -59,49 +67,55 @@ static const char* gFontPath[2] = {nullptr, nullptr};
 uint32_t gFtSdReads = 0;
 uint32_t gFtGlyphLoads = 0;
 
+// SD.end() 前收掉两个长期开着的文件，下一次缺页才重新开。
+void ftCloseSd()
+{
+  for (int id = 0; id < 2; ++id) {
+    if (gFileOpen[id]) gFile[id].close();
+    gFileOpen[id] = false;
+  }
+  if (pages) pages->index.clear();
+}
+
 static bool loadBlock(int fileId, uint32_t idx, PBlock** out)
 {
-  if (!pcBlk) {
-    pcBlk = (PBlock*)heap_caps_malloc(sizeof(PBlock) * PC_BLOCKS, MALLOC_CAP_SPIRAM);
-    if (!pcBlk) return false;
-    memset(pcBlk, 0, sizeof(PBlock) * PC_BLOCKS);
+  if (!pages) {
+    void* mem = heap_caps_malloc(sizeof(FontPages), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!mem) return false;
+    pages = new(mem) FontPages;
   }
-  uint32_t tag = (uint32_t)fileId * PB_STRIDE + idx;
-  PBlock* lru = &pcBlk[0];
-  for (int i = 0; i < PC_BLOCKS; i++) {
-    if (pcBlk[i].tag == tag && pcBlk[i].used) { pcBlk[i].used = ++pcTick; *out = &pcBlk[i]; return true; }
-    if (pcBlk[i].used < lru->used) lru = &pcBlk[i];
-  }
-  if (!gFileOpen[fileId]) return false;
-
+  uint32_t tag = (idx << 1) | (uint32_t)fileId;
+  int hit = pages->index.find(tag);
+  if (hit >= 0) { *out = &pages->blocks[hit]; return true; }
+  SdGuard guard;
+  if (!guard.held || !gFontPath[fileId]) return false;
   uint32_t off = idx * PC_SIZE;
   for (int attempt = 0; attempt < 8; attempt++) {
-    if (gFile[fileId].seek(off)) {
+    File& f = gFile[fileId];
+    if (!gFileOpen[fileId]) {
+      f = SD.open(gFontPath[fileId], FILE_READ);
+      gFileOpen[fileId] = (bool)f;
+    }
+    if (gFileOpen[fileId] && f.seek(off)) {
+      size_t size = f.size();
+      if (off >= size) return false;
+      size_t want = size - off < PC_SIZE ? size - off : PC_SIZE;
       size_t total = 0;
-      while (total < PC_SIZE) {
-        size_t got = gFile[fileId].read(lru->data + total, PC_SIZE - total);
-        if (!got) break;
+      while (total < want) {
+        size_t got = f.read(pages->scratch + total, want - total);
+        if (!got || got > want - total) break;
         total += got;
       }
-      if (total > 0) {                     // 文件末尾的短块也算成功
-        gFtSdReads++;
-        lru->tag = tag;
-        lru->len = (uint32_t)total;
-        lru->used = ++pcTick;
-        *out = lru;
+      if (total == want) {
+        ++gFtSdReads;
+        PBlock& b = pages->blocks[pages->index.insertMiss(tag)];
+        memcpy(b.data, pages->scratch, total);
+        b.len = (uint32_t)total;
+        *out = &b;
         return true;
       }
     }
-    // 读不动了先自己救一次：重挂 SD + 重开文件，别等 FreeType 报错再走那条贵得多的路
-    if (attempt == 3 && gSdReboot) {
-      Serial.println("ft: block read stalled -> sd remount + reopen");
-      gSdReboot();
-      if (gFileOpen[fileId]) gFile[fileId].close();
-      gFile[fileId] = SD.open(gFontPath[fileId], FILE_READ);
-      gFileOpen[fileId] = (bool)gFile[fileId];
-      if (!gFileOpen[fileId]) return false;
-      continue;                            // 重新 seek 再读，不算耗光次数
-    }
+    if (attempt == 3 && gSdReboot) gSdReboot();
     delay(3);
   }
   return false;
@@ -194,10 +208,11 @@ static bool openFace(int id, const char* const* names, int n)
                     pass ? "" : " -> sd remount + retry");
       gFile[id].close();
       gFileOpen[id] = false;
+      if (pages) pages->index.clear();
     }
     // 整轮都没开起来：可能是 SD 读坏块（err=85 就是 CFF 头读坏），重挂载再试一次
     if (pass == 0) {
-      if (pcBlk) for (int i = 0; i < PC_BLOCKS; i++) { pcBlk[i].used = 0; pcBlk[i].tag = 0; }
+      if (pages) pages->index.clear();
       if (!gSdReboot || !gSdReboot()) break;
     }
   }
@@ -251,71 +266,22 @@ static inline bool widen(bool bold) { return bold && !gBold; }   // 无 Bold fac
 #define GC_STR  ((GC_MAXW + 7) / 8)
 
 struct GC {
-  uint32_t cp;
-  uint8_t  px;
   uint8_t  w, h;
-  uint8_t  bold;
   int16_t  adv, xoff, ytop;
-  uint32_t used;
-  uint8_t  pinned;
   uint8_t  bits[GC_MAXH * GC_STR];
 };
 
-static GC*      gCache = nullptr;
-static uint32_t gTick = 0;
-
+struct GlyphCache {
+  LruIndex<GC_N, 4096> index;
+  GC glyphs[GC_N];
+};
+static GlyphCache* gCache = nullptr;
 static bool cacheInit()
 {
   if (gCache) return true;
-  gCache = (GC*)heap_caps_malloc(sizeof(GC) * GC_N, MALLOC_CAP_SPIRAM);
-  if (!gCache) { Serial.println("ft: glyph cache alloc FAIL"); return false; }
-  memset(gCache, 0, sizeof(GC) * GC_N);
-  return true;
-}
-
-static uint32_t utf8Next(const char*& p)
-{
-  uint8_t c = (uint8_t)*p++;
-  if (!c) return 0;
-  if (c < 0x80) return c;
-  // 续字节必须先确认是 10xxxxxx，否则一个被截断的字符串会让我们越过 NUL 继续读
-  if ((c & 0xE0) == 0xC0) {
-    uint8_t c1 = (uint8_t)*p;
-    if ((c1 & 0xC0) != 0x80) return 0;
-    p++;
-    return ((uint32_t)(c & 0x1F) << 6) | (c1 & 0x3F);
-  }
-  if ((c & 0xF0) == 0xE0) {
-    uint8_t c1 = (uint8_t)p[0], c2 = (uint8_t)p[1];
-    if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80) return 0;
-    p += 2;
-    return ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(c1 & 0x3F) << 6) | (c2 & 0x3F);
-  }
-  if ((c & 0xF8) == 0xF0) {
-    uint8_t c1 = (uint8_t)p[0], c2 = (uint8_t)p[1], c3 = (uint8_t)p[2];
-    if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (c3 & 0xC0) != 0x80) return 0;
-    p += 3;
-    return ((uint32_t)(c & 0x07) << 18) | ((uint32_t)(c1 & 0x3F) << 12) |
-           ((uint32_t)(c2 & 0x3F) << 6) | (c3 & 0x3F);
-  }
-  return 0;                                   // 孤立的续字节
-}
-
-// 字体读盘失败后的自愈：重挂 SD、作废 4 KB 块缓存、重开两个字体文件。
-// FT 那边的流对象不动，size 对得上就继续用。
-static bool fontRecover()
-{
-  if (!gSdReboot || !gSdReboot()) return false;
-  if (pcBlk) for (int i = 0; i < PC_BLOCKS; i++) { pcBlk[i].used = 0; pcBlk[i].tag = 0; }
-  for (int i = 0; i < 2; i++) {
-    if (!gFontPath[i]) continue;
-    if (gFileOpen[i]) gFile[i].close();
-    gFile[i] = SD.open(gFontPath[i], FILE_READ);
-    if (!gFile[i]) { gFileOpen[i] = false; Serial.printf("ft: reopen %s FAIL\n", gFontPath[i]); return false; }
-    gFileOpen[i] = true;
-    uint32_t sz = (uint32_t)gFile[i].size();
-    if (sz > 10000) gStream[i].size = sz;
-  }
+  void* mem = heap_caps_malloc(sizeof(GlyphCache), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!mem) { Serial.println("ft: glyph cache alloc FAIL"); return false; }
+  gCache = new(mem) GlyphCache;
   return true;
 }
 
@@ -337,7 +303,7 @@ static bool loadSlot(uint32_t cp, int px, bool bold)
   if (FT_Load_Glyph(f, gid, flags)) {
     // 读盘被打断（WiFi/写卡之后常见）会让整个字悄悄丢掉：重挂 SD + 重开文件再取一次
     Serial.printf("ft: glyph U+%04X px=%d load FAIL -> recover\n", (unsigned)cp, px);
-    if (!fontRecover()) return false;
+    if (!gSdReboot || !gSdReboot()) return false;
     lastPx[fi] = -1;
     if (FT_Set_Pixel_Sizes(f, 0, (FT_UInt)px)) return false;
     lastPx[fi] = px;
@@ -361,39 +327,23 @@ bool ftHasGlyph(uint32_t cp)
   return FT_Get_Char_Index(gFace[0], cp) != 0;
 }
 
-// 取缓存槽；px 超过上限的大字形返回槽位但 w=h=0，由调用方直接画
+// 小字号最多 72 px，Unicode、字号和实际 face 可无损合并为一个 32 位键。
 static GC* cacheGet(uint32_t cp, int px, bool bold)
 {
-  if (!cacheInit()) return nullptr;
-  uint8_t b = (uint8_t)(bold && gBold ? 1 : 0);
-  GC* lru = nullptr;
-  GC* oldPin = nullptr;
-  for (int i = 0; i < GC_N; i++) {
-    if (gCache[i].used && gCache[i].cp == cp && gCache[i].px == (uint8_t)px && gCache[i].bold == b) {
-      gCache[i].used = ++gTick;
-      return &gCache[i];
-    }
-    if (!gCache[i].pinned && (!lru || gCache[i].used < lru->used)) lru = &gCache[i];
-    if (gCache[i].pinned && (!oldPin || gCache[i].used < oldPin->used)) oldPin = &gCache[i];
-  }
-  // 槽位全被 pin 住时不能再直接放弃：挑最老的 pin 换掉，否则整页新字全丢
-  if (!lru) lru = oldPin;
-  if (!lru) return nullptr;
-
-  memset(lru->bits, 0, sizeof(lru->bits));
-  if (!loadSlot(cp, px, bold)) { lru->used = 0; lru->cp = 0; return nullptr; }
+  if (px < 1 || px > GC_MAXH || !cacheInit()) return nullptr;
+  uint32_t key = (cp << 8) | ((uint32_t)px << 1) | (uint32_t)faceIdx(bold);
+  int hit = gCache->index.find(key);
+  if (hit >= 0) return &gCache->glyphs[hit];
+  if (!loadSlot(cp, px, bold)) return nullptr;
   FT_Face f = gFace[faceIdx(bold)];
   FT_Bitmap* bm = &f->glyph->bitmap;
-  lru->cp = cp;
-  lru->px = (uint8_t)px;
-  lru->bold = b;
+  GC* lru = &gCache->glyphs[gCache->index.insertMiss(key)];
   lru->adv = (int16_t)(f->glyph->advance.x >> 6);
   lru->xoff = (int16_t)f->glyph->bitmap_left;
   lru->ytop = (int16_t)f->glyph->bitmap_top;
-  lru->used = ++gTick;
-  lru->pinned = (px >= 96) ? 1 : 0;               // 只钉住 122/232 的倒计时大数字；48 号标题不钉，钉满会把新字挤掉
   int w = bm->width, h = bm->rows;
   if (w > GC_MAXW || h > GC_MAXH) { lru->w = lru->h = 0; return lru; }
+  memset(lru->bits, 0, (size_t)h * GC_STR);
   lru->w = (uint8_t)w;
   lru->h = (uint8_t)h;
   for (int r = 0; r < h; r++)
@@ -414,7 +364,8 @@ static GC* cacheGet(uint32_t cp, int px, bool bold)
 struct BC {
   uint32_t cp;
   uint16_t px;
-  uint8_t  bold, w, h;
+  uint8_t  bold;
+  uint16_t w, h;
   int16_t  adv, xoff, ytop;
   uint32_t used;
   uint8_t  bits[BC_MAXH * BC_STR];
@@ -450,8 +401,8 @@ static BC* bigGet(uint32_t cp, int px, bool bold)
   lru->adv  = (int16_t)(f->glyph->advance.x >> 6);
   lru->xoff = (int16_t)f->glyph->bitmap_left;
   lru->ytop = (int16_t)f->glyph->bitmap_top;
-  lru->w    = (uint8_t)bm->width;
-  lru->h    = (uint8_t)bm->rows;
+  lru->w    = (uint16_t)bm->width;
+  lru->h    = (uint16_t)bm->rows;
   lru->used = ++gBigTick;
   memset(lru->bits, 0, sizeof(lru->bits));
   for (int r = 0; r < lru->h; r++)
@@ -487,7 +438,7 @@ int ftTextWidth(const char* s, int px, bool bold)
   int w = 0;
   const char* p = s;
   for (;;) {
-    uint32_t cp = utf8Next(p);
+    uint32_t cp = cpDecode(p);
     if (!cp) break;
     w += advOf(cp, px, bold);
   }
@@ -516,7 +467,7 @@ void ftDraw(int x, int yBase, const char* s, int px, int color, int align, bool 
   int pen = x;
   const char* p = s;
   for (;;) {
-    uint32_t cp = utf8Next(p);
+    uint32_t cp = cpDecode(p);
     if (!cp) break;
 
     if (px > GC_MAXH) {                            // 大字形：走 BC 缓存，取不到就直接画
@@ -561,7 +512,7 @@ void ftInkBox(const char* s, int px, int x, int yTop, int* bl, int* bt, int* br,
   int pen = x;
   const char* p = s;
   for (;;) {
-    uint32_t cp = utf8Next(p);
+    uint32_t cp = cpDecode(p);
     if (!cp) break;
     if (px > GC_MAXH) {                           // 大字形：度量直接来自 BC，不再单独读盘
       BC* b = bigGet(cp, px, bold);
@@ -592,19 +543,3 @@ void ftInkBox(const char* s, int px, int x, int yTop, int* bl, int* bt, int* br,
     pen += gc ? gc->adv : advOf(cp, px, bold);
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

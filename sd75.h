@@ -1,24 +1,26 @@
-// SD card on the HW-203 breakout: dedicated SPI bus (HSPI/SPI3), 40 MHz,
-// so the e-paper keeps FSPI/SPI2 to itself. Core patch: the 25 MHz clamp in
-// SD's sd_diskio.cpp is raised to 50 MHz, otherwise SD.begin(..., 40000000)
-// silently runs at 25 MHz.
+// SD 卡使用独立 HSPI 总线，墨水屏使用 FSPI。
 #pragma once
 #include <SD.h>
 #include <SPI.h>
 #include <esp_system.h>
 #include <HTTPClient.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 #define SD_CS    21
 #define SD_SCK   47
 #define SD_MOSI  42   // 48 让给板载 WS2812（原 MOSI 在 48，与 RGB 灯同脚）
 #define SD_MISO  14
-#define SD_FREQ  25000000UL   // 40 MHz 超这张卡的稳定区；10/25 MHz 实测都还有偶发读失败，先取 25
+#define SD_FREQ  12500000UL   // 40/25/10 MHz 都试过：25 下这张卡会整段"失联"一两秒（open 直接失败，
+// 出图就落到"没有图片"页）。12.5 MHz 读一张 385 KB 只多花 0.2 s，换来不丢图，值得。
 #define SD_LOG   "/boot.log"
 #define SD_LOG1  "/boot.log.1"
 #define SD_LOG_MAX  (64UL * 1024UL)    // rotate at 64 KB, two generations = 128 KB cap
 
 SPIClass sdSPI(HSPI);
 bool sdOk = false;
+
+#include "sdguard75.h"
 
 static const char* sdResetName()
 {
@@ -35,8 +37,7 @@ static const char* sdResetName()
   }
 }
 
-// Two-file ring: /boot.log grows to 256 KB, then replaces the previous
-// /boot.log.1. Worst case on card is 512 KB, ~20 days at 22 KB/day.
+// /boot.log 到 64 KB 后轮转，保留一代旧日志。
 // 日志用一条常开句柄：以前每写一行都 open/close，每次都要重走 FAT 查找。
 static File gLogF;
 static bool gLogFOpen = false;
@@ -68,6 +69,8 @@ static void sdRotate()
 static bool sdWriteLine(const char* path, const char* s)
 {
   if (!sdOk) return false;
+  SdGuard g(3000);
+  if (!g.held) return false;
   if (!gLogFOpen || gLogPath != path) {     // 换路径就换句柄，不然会静默写进上一个文件
     sdLogClose();
     gLogF = SD.open(path, FILE_APPEND);
@@ -87,6 +90,9 @@ static bool sdWriteLine(const char* path, const char* s)
 
 bool sdBoot()
 {
+  sdMuxInit();
+  SdGuard guard;
+  if (!guard.held) return false;
   // SD's diskio never configures the bus, the pins have to be bound first.
   sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
   for (int i = 0; i < 4 && !sdOk; i++) {
@@ -126,19 +132,21 @@ int quoteSlot(int hour)
 
 bool sdQuote(int slot, String& out)
 {
-  if (!sdOk || slot < 0 || slot > 5) return false;
+  SdGuard guard;
+  if (!guard.held || !sdOk || slot < 0 || slot > 5) return false;
   File f = SD.open(QT_FILE[slot], FILE_READ);
   if (!f) return false;
   String all;
   all.reserve(4096);
   while (f.available()) all += (char)f.read();
   f.close();
+  guard.release();
   if (!all.length()) return false;
 
   const char* p = all.c_str();
   int n = 0;
   for (const char* q = p; *q; q++) if (*q == '\n') n++;
-  if (!n) return false;
+  if (all[all.length() - 1] != '\n') ++n;
 
   struct tm now;
   time_t tt = time(nullptr);
@@ -199,7 +207,8 @@ void sdLogPage(const char* name, uint32_t pushMs, uint32_t ink)
 
 void sdDumpLog()
 {
-  if (!sdOk) { Serial.println("sd: not mounted"); return; }
+  SdGuard guard;
+  if (!guard.held || !sdOk) { Serial.println("sd: not mounted"); return; }
   for (int g = 0; g < 2; g++) {
     const char* p = g == 0 ? SD_LOG1 : SD_LOG;
     File f = SD.open(p, FILE_READ);
@@ -214,7 +223,8 @@ void sdDumpLog()
 // 'K': push the log past the rotation point, then report both generations.
 void sdFillLog()
 {
-  if (!sdOk) { Serial.println("sd: not mounted"); return; }
+  SdGuard guard;
+  if (!guard.held || !sdOk) { Serial.println("sd: not mounted"); return; }
   uint32_t t0 = millis();
   for (int i = 0; i < 4200; i++) {
     char line[80];
@@ -261,9 +271,12 @@ bool wxCachePut(const WxData& w)
   char b[192];
   snprintf(b, sizeof(b),
            "{\"ymd\":%d,\"t\":%.1f,\"f\":%.1f,\"h\":%d,\"w\":%d,\"p\":%d,\"c\":%d,"
-           "\"d\":%d,\"r\":%.1f,\"u\":%.1f,\"pp\":%d,\"aq\":%d,\"sr\":\"%s\",\"ss\":\"%s\",\"day\":[",
+           "\"d\":%d,\"r\":%.1f,\"u\":%.1f,\"pp\":%d,\"aq\":%d,\"sr\":\"%s\",\"ss\":\"%s\",",
            ymd, w.temp, w.feels, w.hum, w.wind, w.pres, w.code, w.isDay, w.rain, w.uv,
            w.pp0, w.aqi, w.sunrise, w.sunset);
+  s += b;
+  // 快照与请求使用相同的坐标精度，换城市后不可套用旧天气。
+  snprintf(b, sizeof(b), "\"lat\":%.2f,\"lon\":%.2f,\"day\":[", cfg.lat, cfg.lon);
   s += b;
   for (int i = 0; i < 7; i++) {
     if (i) s += ',';
@@ -272,30 +285,26 @@ bool wxCachePut(const WxData& w)
   }
   s += "]}";
 
-  // 先写 .tmp 再改名：写到一半掉电（或掉卡）时，原来的快照还在，不会留下半截 JSON
-  if (SD.exists("/weather.tmp")) SD.remove("/weather.tmp");
-  File f = SD.open("/weather.tmp", FILE_WRITE);
-  if (!f) { Serial.println("sd: weather cache write FAIL"); return false; }
-  f.write((const uint8_t*)s.c_str(), s.length());
-  f.close();
-  if (SD.exists("/weather.json")) SD.remove("/weather.json");
-  if (!SD.rename("/weather.tmp", "/weather.json")) { Serial.println("sd: weather cache rename FAIL"); return false; }
+  SdGuard guard;
+  if (!guard.held || !replaceFile(SD, "/weather.json", "/weather.tmp", "/weather.bak",
+                                  (const uint8_t*)s.c_str(), s.length())) return false;
   Serial.printf("sd: weather cache %d B saved\n", (int)s.length());
   return true;
 }
 
 bool wxCacheGet(WxData& w)
 {
-  if (!sdOk || !SD.exists("/weather.json")) return false;
+  SdGuard guard;
+  if (!guard.held || !sdOk || !restoreBackup(SD, "/weather.json", "/weather.bak") ||
+      !SD.exists("/weather.json")) return false;
   File f = SD.open("/weather.json", FILE_READ);
-  if (!f) return false;
-  String s;
-  s.reserve(1200);
-  while (f.available()) s += (char)f.read();
-  f.close();
-
+  if (!f || f.size() > 4096) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, s)) { Serial.println("sd: weather cache parse FAIL"); return false; }
+  if (deserializeJson(doc, f)) { Serial.println("sd: weather cache parse FAIL"); return false; }
+  f.close();
+  if (!doc["lat"].is<float>() || !doc["lon"].is<float>() ||
+      fabsf(doc["lat"].as<float>() - cfg.lat) > 0.0051f ||
+      fabsf(doc["lon"].as<float>() - cfg.lon) > 0.0051f) return false;
   JsonArray d = doc["day"].as<JsonArray>();
   if (d.isNull() || d.size() < 7) return false;
 
@@ -347,10 +356,12 @@ bool wxCacheGet(WxData& w)
 // ---------------------------------------------------------------------------
 bool quoteCacheGet(int slot, int stamp, String& msg, String& src)
 {
-  if (!sdOk) return false;
+  SdGuard guard;
+  if (!guard.held || !sdOk || !restoreBackup(SD, "/quotes/cache.txt", "/quotes/cache.bak")) return false;
   File f = SD.open("/quotes/cache.txt", FILE_READ);
-  if (!f) return false;
+  if (!f || f.size() > 16384) return false;
   String all;
+  all.reserve(f.size());
   while (f.available()) all += (char)f.read();
   f.close();
   int start = 0;
@@ -373,33 +384,40 @@ bool quoteCacheGet(int slot, int stamp, String& msg, String& src)
 
 void quoteCachePut(int slot, int stamp, const String& msg, const String& src)
 {
-  if (!sdOk || !msg.length()) return;
+  SdGuard guard;
+  if (!guard.held || !sdOk || !msg.length()) return;
+  if (!SD.exists("/quotes") && !SD.mkdir("/quotes")) return;
   String all;
   if (SD.exists("/quotes/cache.txt")) {
     File f = SD.open("/quotes/cache.txt", FILE_READ);
-    if (f) { while (f.available()) all += (char)f.read(); f.close(); }
+    if (f && f.size() <= 16384) { all.reserve(f.size()); while (f.available()) all += (char)f.read(); f.close(); }
   }
   String keep;
   int start = 0, lines = 0;
-  while (start < (int)all.length() && lines < 8) {
+  while (start < (int)all.length()) {
     int end = all.indexOf('\n', start);
     if (end < 0) end = all.length();
     String line = all.substring(start, end);
     int p1 = line.indexOf('|'), p2 = line.indexOf('|', p1 + 1);
     if (p1 > 0 && p2 > p1) {
       int s = line.substring(0, p1).toInt(), sl = line.substring(p1 + 1, p2).toInt();
-      if (!(s == stamp && sl == slot)) { keep += line; keep += '\n'; lines++; }
+      if (!(s == stamp && sl == slot)) {
+        if (lines == 7) keep.remove(0, keep.indexOf('\n') + 1);
+        else ++lines;
+        keep += line;
+        keep += '\n';
+      }
     }
     start = end + 1;
   }
   char head[32];
   snprintf(head, sizeof(head), "%d|%d|", stamp, slot);
   keep += head; keep += msg; keep += '|'; keep += src; keep += '\n';
-  SD.remove("/quotes/cache.txt");
-  File w = SD.open("/quotes/cache.txt", FILE_WRITE);
-  if (!w) { Serial.println("sd: quote cache write FAIL"); return; }
-  w.write((const uint8_t*)keep.c_str(), keep.length());
-  w.close();
+  if (!replaceFile(SD, "/quotes/cache.txt", "/quotes/cache.tmp", "/quotes/cache.bak",
+                   (const uint8_t*)keep.c_str(), keep.length())) {
+    Serial.println("sd: quote cache write FAIL");
+    return;
+  }
   Serial.printf("sd: quote cache %d|%d saved\n", stamp, slot);
 }
 
@@ -419,4 +437,14 @@ void quoteCacheFlush()
   if (gQCSlot < 0 || !gQCMsg.length()) return;
   quoteCachePut(gQCSlot, gQCStamp, gQCMsg, gQCSrc);
   gQCSlot = -1; gQCMsg = ""; gQCSrc = "";
+}
+
+static void clearQuoteCache()
+{
+  SdGuard guard;
+  if (!guard.held) return;
+  for (const char* path : {"/quotes/cache.bak", "/quotes/cache.tmp", "/quotes/cache.txt"})
+    if (SD.exists(path)) SD.remove(path);
+  gQCSlot = -1;
+  quoteForget();
 }

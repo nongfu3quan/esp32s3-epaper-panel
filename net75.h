@@ -3,6 +3,7 @@
 // RSS, aa1 time-tx).  No API keys anywhere.
 #pragma once
 #include <WiFi.h>
+#include <atomic>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
@@ -26,8 +27,8 @@ struct WxData {
 // ---------------------------------------------------------------- liveness
 // Every loop / network step bumps this; the watchdog task in the .ino reboots
 // the board when it stops moving (blocked socket, stuck BUSY, dead task).
-volatile uint32_t gBeat = 0;
-static inline void beat() { gBeat = gBeat + 1; }   // ++ on a volatile is deprecated in C++20
+static std::atomic<uint32_t> gBeat{0};
+static inline void beat() { gBeat.fetch_add(1, std::memory_order_relaxed); }
 
 // One total time budget per page: no matter how many endpoints a page calls,
 // the whole round can never block longer than this.
@@ -67,7 +68,7 @@ static bool httpGet(const char* url, String& body, const char* referer = nullptr
   else {
     char e[96] = "";
     cli.lastError(e, sizeof(e));            // 实测最有用的一条：SSL - Memory allocation failed 之类
-    Serial.printf("http %d heap=%u tls=[%s] %.44s\n", code, (unsigned)ESP.getFreeHeap(), e, url);
+    Serial.printf("http %d heap=%u tls=[%s] %.*s\n", code, (unsigned)ESP.getFreeHeap(), e, (int)strcspn(url, "?"), url);
   }
   http.end();
   beat();
@@ -234,6 +235,14 @@ bool fetchWeather(WxData& w)
   }
   if (doc["current"].isNull()) { Serial.println("wx current missing"); return false; }
 
+  if (!doc["current"]["temperature_2m"].is<float>() ||
+      !doc["current"]["weather_code"].is<int>() ||
+      doc["daily"]["weather_code"].size() < 7 ||
+      doc["daily"]["temperature_2m_max"].size() < 7 ||
+      doc["daily"]["temperature_2m_min"].size() < 7) {
+    Serial.println("wx: incomplete forecast, keeping last snapshot");
+    return false;
+  }
   JsonObject c = doc["current"];
   w.temp  = c["temperature_2m"].as<float>();
   w.feels = c["apparent_temperature"].as<float>();
@@ -253,6 +262,8 @@ bool fetchWeather(WxData& w)
   }
   const char* sr = d["sunrise"][0].as<const char*>();
   const char* ss = d["sunset"][0].as<const char*>();
+  strcpy(w.sunrise, "--:--");
+  strcpy(w.sunset, "--:--");
   if (sr && strlen(sr) >= 16) snprintf(w.sunrise, sizeof(w.sunrise), "%s", sr + 11);
   if (ss && strlen(ss) >= 16) snprintf(w.sunset, sizeof(w.sunset), "%s", ss + 11);
   w.uv = d["uv_index_max"][0].as<float>();
@@ -280,7 +291,6 @@ struct NewsRow { char title[96]; char hm[6]; };
 static int parseRss(const String& xml, NewsRow* out, int maxN, bool dropChannel)
 {
   int n = 0, from = 0;
-  bool first = true;
   while (n < maxN) {
     int a = xml.indexOf("<item>", from);
     if (a < 0) break;
@@ -302,10 +312,9 @@ static int parseRss(const String& xml, NewsRow* out, int maxN, bool dropChannel)
         // "Wed, 26 Nov 2026 17:42:00 +0800" -> 17:42
         snprintf(out[n].hm, sizeof(out[n].hm), "%.5s", pd.substring(hh - 2, hh + 3).c_str());
       } else out[n].hm[0] = 0;
-      snprintf(out[n].title, sizeof(out[n].title), "%s", title.c_str());
+      copyUtf8(out[n].title, sizeof(out[n].title), title.c_str());
       n++;
     }
-    (void)first;
     from = b + 7;
   }
   return n;
@@ -362,10 +371,8 @@ static const char* kwForSlot(int slot, int yday)
 static int utf8Len(const char* s)
 {
   int n = 0;
-  for (const char* p = s; p && *p; n++) {
-    uint8_t c = (uint8_t)*p;
-    p += (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
-  }
+  const char* p = s;
+  while (p && cpDecode(p)) ++n;
   return n;
 }
 
@@ -467,9 +474,11 @@ bool fetchQuote(String& out, String* srcOut = nullptr)
   time_t nowSec = time(nullptr);
   localtime_r(&nowSec, &tmv);
   int slot = quoteSlot(tmv.tm_hour);
-  if (gQuoteSlot == slot && out.length()) return true;
 
   int stamp = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
+  static int lastStamp = 0;
+  if (lastStamp == stamp && gQuoteSlot == slot && out.length()) return true;
+  lastStamp = stamp;
   String src;
 
   if (quoteCacheGet(slot, stamp, out, src)) {          // 同一天同一时段只取一次
@@ -556,7 +565,7 @@ static const TileSpec TILE_SPEC[6] = {
 };
 static const char* TILE_NAMES[6] = {"上证指数", "深证成指", "沪深300", "黄金", "白银", "比特币"};
 
-static bool gForceLive = false;      // 串口 'm' 打开：忽略交易时段，全部走实时数据（自测用）
+static std::atomic<bool> gForceLive{false};      // 串口 'm' 打开：忽略交易时段，全部走实时数据（自测用）
 
 static bool tileOpen(uint8_t family, const struct tm& now)
 {
@@ -798,4 +807,3 @@ static int marketTilesRefresh(MktTile* tiles, int n, const struct tm& now)
   }
   return done;
 }
-

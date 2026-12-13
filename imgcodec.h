@@ -1,42 +1,51 @@
-// BMP 读写的公共件。
-// 以前同一套东西抄了三遍：img75.h 的出图（解析 + 2%/99% 分位 + 24 档分档）、
-// web75.h 的缩略图（解析 + 分位 + 分档 + 写头）、web75.h 的预览（写头）。
-// 三份口径一旦不同步，网页看到的缩略图就跟屏上不一样，而且是悄悄不一样。
-// 现在只留这一份：解析一次、分档一次、写头一次。
+// 上传、图库缩略图和上屏共用 BMP 校验、解码和量化。纯 C++，可在主机测试。
 #pragma once
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
 
 struct BmpInfo {
-  bool     ok   = false;
-  uint32_t off  = 0;      // 像素起点
-  int32_t  w    = 0;
-  int32_t  h    = 0;      // 正数 = 底行在前
-  uint16_t bpp  = 0;
-  uint32_t comp = 0;
-  uint32_t rowB = 0;      // 一行像素字节数（不含 padding）
-  uint32_t pad  = 0;      // 行尾 padding
+  bool ok = false;
+  uint32_t off = 0, palette = 0;
+  uint16_t colors = 0, bpp = 0;
+  int32_t w = 0, h = 0;
+  uint32_t rowB = 0;  // 含行尾对齐
 };
 
-// 只解析前 54 字节的文件头，合法性交给调用方（它才知道要 800x480 还是别的尺寸）
-static BmpInfo bmpParse(const uint8_t* h)
+static inline uint32_t bmpU32(const uint8_t* p)
+{
+  return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+// h 至少指向前 54 字节。fileSize 是实际文件长度，不能信任文件头声明。
+static inline BmpInfo bmpParse(const uint8_t* h, size_t fileSize, int width, int height,
+                               bool exact = false)
 {
   BmpInfo b;
-  if (h[0] != 'B' || h[1] != 'M') return b;
-  b.off  = (uint32_t)h[10] | ((uint32_t)h[11] << 8) | ((uint32_t)h[12] << 16) | ((uint32_t)h[13] << 24);
-  b.w    = (int32_t)((uint32_t)h[18] | ((uint32_t)h[19] << 8) | ((uint32_t)h[20] << 16) | ((uint32_t)h[21] << 24));
-  b.h    = (int32_t)((uint32_t)h[22] | ((uint32_t)h[23] << 8) | ((uint32_t)h[24] << 16) | ((uint32_t)h[25] << 24));
-  b.bpp  = (uint16_t)(h[28] | (h[29] << 8));
-  b.comp = (uint32_t)h[30];
-  if (b.w <= 0 || b.h == 0 || b.comp != 0 || (b.bpp != 8 && b.bpp != 24)) return b;
-  b.rowB = (uint32_t)b.w * (b.bpp / 8);
-  b.pad  = (4 - (b.rowB & 3)) & 3;
-  b.ok   = true;
+  if (!h || fileSize < 54 || h[0] != 'B' || h[1] != 'M' || width <= 0 || height <= 0) return b;
+  const uint32_t declared = bmpU32(h + 2), dib = bmpU32(h + 14);
+  b.off = bmpU32(h + 10);
+  b.w = (int32_t)bmpU32(h + 18);
+  b.h = (int32_t)bmpU32(h + 22);
+  b.bpp = h[28] | uint16_t(h[29]) << 8;
+  if (b.w != width || (b.h != height && b.h != -height) || (b.bpp != 8 && b.bpp != 24) ||
+      h[26] != 1 || h[27] != 0 || bmpU32(h + 30) != 0 ||
+      dib < 40 || dib > fileSize - 14 || b.off > fileSize || b.off < 14ULL + dib) return b;
+  if (b.bpp == 8) {
+    const uint32_t count = bmpU32(h + 46);
+    if (count > 256) return b;
+    b.colors = count ? (uint16_t)count : 256;
+    b.palette = 14 + dib;
+    if (b.off - b.palette < b.colors * 4U) return b;
+  }
+  uint64_t stride = (uint64_t(width) * (b.bpp / 8) + 3) & ~uint64_t(3);
+  if (stride > UINT32_MAX || stride * height > fileSize - b.off) return b;
+  b.rowB = (uint32_t)stride;
+  if (exact && (declared != fileSize || stride * height != fileSize - b.off)) return b;
+  b.ok = true;
   return b;
 }
 
-// 8 位调色板 / 24 位真彩 → 灰度（PC 端口径：0.11B + 0.59G + 0.30R，整数近似 11/59/30）
 static inline uint8_t bmpLuma(uint8_t b, uint8_t g, uint8_t r)
 {
   return (uint8_t)(((uint32_t)r * 30 + (uint32_t)g * 59 + (uint32_t)b * 11) / 100);
@@ -96,5 +105,78 @@ static void bmpHeader(uint8_t* b, uint32_t w, uint32_t h, uint32_t pixBytes)
     b[55 + i * 4]     = (uint8_t)i;
     b[56 + i * 4]     = (uint8_t)i;
     b[57 + i * 4]     = 0;
+  }
+}
+
+
+// readAt(offset, dst, bytes) 负责短读重试。step=1 生成原图，step=5 生成缩略图。
+// 二者都用所有像素统计直方图，正序 / 倒序 BMP 的采样位置也完全相同。
+template<class ReadAt>
+static bool bmpDecode(const BmpInfo& b, ReadAt readAt, uint8_t* buf, size_t capacity,
+                      uint8_t* out, int step, uint32_t (&hist)[256])
+{
+  if (!b.ok || !buf || !out || !b.rowB || capacity < b.rowB || step < 1) return false;
+  const int height = b.h < 0 ? -b.h : b.h;
+  if (b.w % step || height % step) return false;
+  uint8_t pal[256];
+  if (b.bpp == 8) {
+    if (capacity < b.colors * 4U || !readAt(b.palette, buf, b.colors * 4U)) return false;
+    for (int i = 0; i < b.colors; ++i) {
+      const uint8_t* p = buf + 4 * i;
+      pal[i] = bmpLuma(p[0], p[1], p[2]);
+    }
+  }
+  memset(hist, 0, sizeof(hist));
+  int chunk = (int)(capacity / b.rowB);
+  for (int y = 0; y < height; y += chunk) {
+    int count = height - y < chunk ? height - y : chunk;
+    if (!readAt(b.off + uint32_t(y) * b.rowB, buf, b.rowB * count)) return false;
+    for (int j = 0; j < count; ++j) {
+      int sy = b.h < 0 ? y + j : height - 1 - y - j;
+      uint8_t* dst = (sy % step == 0) ? out + size_t(sy / step) * (b.w / step) : nullptr;
+      const uint8_t* src = buf + size_t(j) * b.rowB;
+      int sample = 0;
+      for (int x = 0; x < b.w; ++x) {
+        uint8_t v;
+        if (b.bpp == 8) {
+          if (*src >= b.colors) return false;
+          v = pal[*src++];
+        } else {
+          v = bmpLuma(src[0], src[1], src[2]);
+          src += 3;
+        }
+        ++hist[v];
+        if (dst && x == sample) { *dst++ = v; sample += step; }
+      }
+    }
+  }
+  return true;
+}
+
+static inline uint8_t bmpReflect(uint8_t level, const float* ref, int nlv)
+{
+  return (uint8_t)(ref[level < nlv ? level : nlv] * 255.0f + 0.5f);
+}
+
+// 每轮只给旧平面加上本轮退出的像素。首轮旧平面全零，纸白始终不进两个平面。
+static inline void bmpInitPlanes(const uint8_t* levels, size_t bytes, uint8_t white,
+                                 uint8_t* all, uint8_t* old)
+{
+  memset(old, 0, bytes);
+  for (size_t i = 0; i < bytes; ++i) {
+    uint8_t m = 0;
+    for (int bit = 0; bit < 8; ++bit)
+      m = (uint8_t)((m << 1) | (*levels++ < white));
+    all[i] = m;
+  }
+}
+
+static inline void bmpDropLevel(const uint8_t* levels, size_t bytes, uint8_t drop, uint8_t* old)
+{
+  for (size_t i = 0; i < bytes; ++i) {
+    uint8_t m = 0;
+    for (int bit = 0; bit < 8; ++bit)
+      m = (uint8_t)((m << 1) | (*levels++ == drop));
+    if (m) old[i] |= m;
   }
 }
