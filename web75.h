@@ -596,6 +596,8 @@ static void handleRef()
   o += "],\"shadow\":";
   snprintf(f, sizeof(f), "%.2f", (double)IMG_SHADOW);
   o += f;
+  o += ",\"pm\":";
+  o += IMG_PAPER_MATCH ? "1" : "0";
   o += "}";
   web.send(200, "application/json", o);
 }

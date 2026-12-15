@@ -1,7 +1,7 @@
 'use strict';
 // 上传：本机裁切、灰度、打包成 800×480 的 8 位 BMP，设备只收成品。
 // 20 档反射率表由设备下发（/api/ref）：取不到就不让传，免得预览和屏上不是一回事。
-let REF=null,SHDW=1.2,IMGS=[],iBusy=false;
+let REF=null,SHDW=1.2,PM=0,IMGS=[],iBusy=false;
 let cropItem=null,cropK=1,cropX=0,cropY=0,grayPreview=false;
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const pad2=n=>String(n).padStart(2,'0');
@@ -10,7 +10,7 @@ const slug=s=>s.replace(/\.[^.]+$/,'').replace(/[^A-Za-z0-9_-]/g,'').substring(0
 function refLoad() {
   request('/api/ref').then(o=>{
     if(!o?.ref||o.ref.length<2)return;
-    REF=o.ref;if(o.shadow)SHDW=o.shadow;
+    REF=o.ref;if(o.shadow)SHDW=o.shadow;PM=o.pm?1:0;
     for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev({g:it.g,...iStat(it.g)});
     renderQueue();
   }).catch(()=>{});
@@ -24,6 +24,7 @@ function iLut(lo,hi) {
     let L=(v-lo)/Math.max(1,hi-lo);
     if(L<0)L=0;if(L>1)L=1;
     if(SHDW>1&&L<0.5)L=0.5*Math.pow(L/0.5,SHDW);
+    if(PM)L=REF[0]+(REF[n]-REF[0])*L;   // 与固件 IMG_PAPER_MATCH 同一口径
     let lv=0;
     for(let i=0;i<n;i++)if(L>=cut[i])lv=i+1;
     lut[v]=Math.round(REF[lv]*255);

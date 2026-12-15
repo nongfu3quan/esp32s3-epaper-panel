@@ -1,81 +1,57 @@
 # 板载固件校验记录 · 2026-12-15
 
-`GDEY075Z08_Standalone-9cc4b6a1.bin` 就是板子上正在跑的那一份，不是重新编译的近似版本。
-判定方法是从物理 flash 整片读回再切段比对，不是看版本号。
+`GDEY075Z08_Standalone-4bf1c210.bin` 就是板子上正在跑的那一份。判定方法是从物理 flash 读回再比对，不是看版本号。
 
 ## 镜像
 
 | 项目 | 值 |
 | --- | --- |
-| 文件 | `GDEY075Z08_Standalone-9cc4b6a1.bin` |
-| 大小 | 1,781,840 B |
-| SHA‑256 | `9cc4b6a161235fe2311f805c00c3630da2fc07d08794958970dc4756f00ec3c0` |
+| 文件 | `GDEY075Z08_Standalone-4bf1c210.bin` |
+| 大小 | 1,781,952 B |
+| SHA‑256 | `4bf1c210b8df1d63931c13225e5624da82948b102a1b8c6ef3d8a3b4344cb85d` |
 | 写入位置 | `0x10000`（app0） |
-| 镜像内编译日期 | `Dec 14 2026` |
+| 写入耗时 | 17.9 s @ 921600（压缩后 1,112,701 B，798.3 kbit/s） |
 | IDF | v5.5.5，arduino‑esp32 |
+
+## 本版改动
+
+灰阶映射改为“先摊到面板可达区间再分档”（`levels75.h` 的 `IMG_PAPER_MATCH 1`）：
+
+- `imgcodec.h`：`bmpLevelLut()` 在 `shadow` 之后加 `L = ref[0] + (ref[nlv] - ref[0]) * L`，上屏与缩略图共用。
+- `web75.h`：`/api/ref` 增加 `pm` 字段，网页不再自带一套映射。
+- `web/upload.js`：`iLut()` 按 `pm` 施加同一行缩放。
+- `tests/console.mjs`、`tests/preview.mjs`：mock 补 `pm:1`，测试走真实路径。
+- `README.md`：补一段映射说明。
+
+依据是灰阶对照卡实拍：旧做法在暗部 0/12/24/36/48/60 上只剩 4 级（36、48、60 三档同为一种墨量），高光 195–255 末三级同值还出现倒挂；改后暗部六档全部分开、高光六级单调，整幅反差不变（31→152 对 30→153）。
 
 ## 读回比对
 
 ```
-esptool --chip esp32s3 -p COM5 -b 921600 read_flash 0x0 0x1000000 flash_full_16MB.bin
+esptool --chip esp32s3 -p COM5 -b 921600 read_flash 0x10000 0x1B30C0 app_B_0x10000.bin
 ```
 
-- 整片 16,777,216 B，SHA‑256 `c97e760dc914574aced7b7ed18d954b44face4e6be6365e87151743bf6897d1e`，耗时 237.9 s（564.1 kbit/s）。
-- 从 `0x10000` 切出 1,781,840 B，SHA‑256 与本目录的 `bin` **逐字节相同**。
-- app 结尾之后为连续 `FF`，没有第二份固件或旧镜像残留。
+- 读回 1,781,952 B，耗时 24.2 s（589.2 kbit/s）。
+- 读回镜像的 SHA‑256 与本目录 `bin` **逐字节相同**：`4bf1c210…4cb85d`。
+- 写入时 esptool 自身的 `Hash of data verified` 同时通过。
 
-## flash 布局（从读回镜像里解出的实际分区表）
+## flash 布局（沿用上一版解出的实际分区表，本版未改动分区）
 
 | 偏移 | 大小 | 名称 | 状态 |
 | --- | --- | --- | --- |
-| `0x000000` | — | bootloader | `e9 03 02 4f…`，3 段，正常 |
-| `0x008000` | 4 KB | 分区表 | 魔数 `aa 50` 校验通过，四项与 `partitions.csv` 一致 |
-| `0x009000` | 20 KB | nvs | 有数据 |
-| `0x00E000` | 8 KB | otadata | `seq=1`、CRC `9a984347`，指向 app0；单槽，无 A/B |
-| `0x010000` | 14 MB | app0 | 占用 1,781,840 B（12.1%） |
-| `0xE10000` | 1.9 MB | spiffs | 全 `FF`，未使用；字体和照片都在 SD 卡 |
+| `0x0` | 4 KB | bootloader | `e9 03 02 4f`，3 段 |
+| `0x8000` | 4 KB | partition table | 魔数 `aa50` |
+| `0x9000` | 20 KB | nvs | 有数据 |
+| `0xE000` | 8 KB | otadata | seq=1，指向 app0，单槽无 A/B |
+| `0x10000` | 14 MB | app0 | 本镜像，占 12% |
+| `0xE10000` | 1.9 MB | spiffs | 未使用（全 `FF`） |
 
-## 该镜像对应的源码状态
+## 上板自检
 
-`node tools/pack-web.mjs --check` 与 `./test.ps1` 全绿，控制台打包结果 97,659 B / gzip 31,956 B，
-与设备实际返回的 97,659 B 页面一致。
-
-```
-PASS: configuration round-trip, 256 masks, timers, UTF-8, dates and filenames
-PASS: interrupted write, flush, rename, rollback and startup recovery
-PASS: bounded image reads, partial overwrite, retries, deadline and tail
-PASS: 64-bit SD capacity, invalid and failed snapshots, full and empty card
-PASS: directory completion, truncated and failed SD reads, size and existence checks
-PASS: 40 + 5 pages, cached read, invalidation, wrap, expiry, incomplete scan and large/uncached fallback
-PASS: 8/24-bit BMP, color palette, both orientations, thumbnail parity, bad headers and short reads
-PASS: 4 full-size images x 20 passes, both bit planes checked per pixel (37 pulse frames)
-PASS: 200000 reference LRU operations with collisions, eviction and reset
-PASS: production scheduler, 24-hour wait through wrap, interval reset, temporary photo, queued mode switch, ordered pages, prefetch and Wi-Fi rollback
-PASS: packed console 97659 bytes, gzip 31956 bytes, 4 inline scripts
-PASS: 133 个脚本引用元素全部存在，78 个顶层函数
-ALL PASS: 控制台交互测试
-PASS: 只读 SD 检查、目录分页、忙状态、文件名编码、像素校验和设备重挂
-```
-
-## 备份时的设备状态
-
-```
-page=7 mode=1(信息轮播) seq=0,6,1,2,3,4,5 city=卢龙 bright=55
-ieve=120 pm=127 sdt=31260147712 sdu=136298496 free=156600
-rssi=-49 ssid=TP_LINK_DE70 ip=192.168.10.140
-/img 52 张 BMP（20.0 MB）  /fonts 3 个（48.8 MB）  /quotes 7 段
-```
+- `GET /api/ref` 返回 `pm=1`、`shadow=1.2`、`ref[0]=0.0494`、`ref[20]=0.9099`，三处映射口径一致。
+- `GET /api/img?start=0` 列出 53 张，SD 容量 31,260,147,712 B / 已用 136,691,712 B，未出现重挂循环。
+- 相框轮播继续按 120 s 换图，初始清屏与 20 轮灰阶驱动正常完成。
 
 ## 回滚
 
-```
-# 整片（含分区表与 nvs）
-esptool --chip esp32s3 -p COM5 -b 460800 --before default_reset --after hard_reset \
-  write_flash -z 0x0 flash_full_16MB.bin
-
-# 只回滚应用
-esptool --chip esp32s3 -p COM5 -b 460800 --before default_reset --after hard_reset \
-  write_flash -z 0x10000 GDEY075Z08_Standalone-9cc4b6a1.bin
-```
-
-整片备份与 `备份说明.md` 存在本机 `H:\doubaofile\fw_backup_20261215\`，不进仓库（16 MB）。
+把 `levels75.h` 的 `IMG_PAPER_MATCH` 置 0 重新编译，即回到上一版映射；或直接烧回上一版镜像 `9cc4b6a1…`（见 git 历史）。整片备份 `flash_full_16MB.bin`（16,777,216 B，SHA‑256 `c97e760d…`）保存在本地 `H:\doubaofile\fw_backup_20261215\`，未入库。

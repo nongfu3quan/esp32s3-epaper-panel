@@ -54,6 +54,7 @@ static inline uint8_t bmpLuma(uint8_t b, uint8_t g, uint8_t r)
 // 直方图 → (nlv+1) 级映射表：2% 分位当黑、99% 分位当白，双端拉伸后按 ref 的 nlv 个中点分档。
 // 表里值是 0..nlv（nlv = 纸白，不驱动），和 PC 端 photo_gray20.py 一字不差。
 // shadow > 1 时只压暗部（L<0.5 段加 gamma），中点和高光不动——PC 端同名参数同一公式。
+// IMG_PAPER_MATCH=1 时先做 L = ref[0]+(ref[nlv]-ref[0])*L 再分档（B 版），0 为旧的 A 版。
 static void bmpLevelLut(const uint32_t* hist, uint32_t total, const float* ref, int nlv,
                         float shadow, uint8_t* out256)
 {
@@ -75,6 +76,9 @@ static void bmpLevelLut(const uint32_t* hist, uint32_t total, const float* ref, 
     if (L < 0) L = 0;
     if (L > 1) L = 1;
     if (shadow > 1.0f && L < 0.5f) L = 0.5f * powf(L / 0.5f, shadow);
+#if IMG_PAPER_MATCH          // B 版：先把 L 摊到面板可达的反射率区间，再按中点分档
+    L = ref[0] + (ref[nlv] - ref[0]) * L;
+#endif
     int lvl = 0;
     for (int i = 0; i < nlv; i++) if (L >= cuts[i]) lvl = i + 1;
     out256[v] = (uint8_t)lvl;

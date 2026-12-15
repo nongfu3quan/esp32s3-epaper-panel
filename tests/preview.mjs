@@ -48,7 +48,7 @@ const server=createServer(async(req,res)=>{
   const ok=()=>send('text/plain; charset=utf-8','已提交');
   if(req.headers.host!==new URL(base).host)return send('text/plain','Bad host',400);
   if(path==='/')return send('text/html; charset=utf-8',gzipSync(page()),200,{'Content-Encoding':'gzip'});
-  if(path==='/api/ref')return json({ref,shadow:1.2});
+  if(path==='/api/ref')return json({ref,shadow:1.2,pm:1});
   if(path==='/api/state') {
     const t=Date.now(),delta=change?t-change.start:0;
     return json({...data,up:8543+Math.floor((t-start)/1000),busy:!!change,

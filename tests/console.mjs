@@ -200,7 +200,7 @@ class FakeImage extends Node{
 async function fetch(url,opts){
   requests.push({url,opts});
   if(failNext){failNext=false;return new Response('SD busy',{status:503})}
-  if(url==='/api/ref')return Response.json({ref:refs,shadow:1.2});
+  if(url==='/api/ref')return Response.json({ref:refs,shadow:1.2,pm:1});
   if(url.startsWith('/api/thumb?'))return new Response(new Uint8Array(97078));
   if(url==='/api/state')return Response.json({...state});
   if(url.startsWith('/api/pages?')){
