@@ -1,16 +1,9 @@
 'use strict';
 // 事件绑定与启动。页面本身没有内联 onclick，所有交互都在这里接。
-async function togglePin() {
-  const s=ui.state;
-  if(!s?.cur){toast('当前没有可固定的照片');return}
-  const fixed=s.fix===s.cur;
-  if(!fixed&&s.fix&&!await ask('更换固定照片？','之后的相框轮次都会显示“'+s.cur+'”。','更换'))return;
-  const ok=await act('/api/fix?name='+(fixed?'0':encode(s.cur)),false);
-  if(ok)toast(fixed?'已提交取消固定':'已提交固定，下一轮换图生效');
-}
 function resetOrder() {
   const s=ui.state;
   if(!s)return;
+  $('turn').value=s.turn;
   mask=s.pm||127;
   order=(s.seq||'').split(',').filter(Boolean).map(Number);
   ui.dirty.order=false;
@@ -18,13 +11,14 @@ function resetOrder() {
   toast('已撤销轮播改动');
 }
 async function logClear() {
-  if(!await ask('清空运行日志？','将清空 /boot.log 与 /boot.log.1，不影响其它设置。','清空',true))return;
-  if(await act('/api/log/clear','已提交'))setTimeout(()=>fsLoad(),1200);
+  if(!await ask('清空运行日志？','设备上的两份运行日志将被永久删除。照片和设置会保留。','清空',true))return;
+  if(await act('/api/log/clear','已清空运行日志'))fsLoad();
 }
 function togglePass() {
   const field=$('pw'),show=field.type==='password';
   field.type=show?'text':'password';
   pressed($('showPass'),show);
+  $('showPass').setAttribute('aria-label',show?'隐藏密码':'显示密码');
 }
 let brightTimer;
 function setBright() {
@@ -34,7 +28,7 @@ function setBright() {
   brightTimer=setTimeout(()=>act('/api/led?bright='+v,'亮度已设为 '+Math.round(v/2.55)+'%'),350);
 }
 function emptyAction() {
-  if(library.total)setFilter('all');
+  if(library.total){$('search').value='';setFilter('all')}
   else openUpload();
 }
 function bindAll() {
@@ -42,18 +36,20 @@ function bindAll() {
   on('shotreload','click',()=>shot(true));
   on('shotwrap','click',expand);
   click('expand',expand);
-  click('pinCurrent',togglePin);
+  click('pinCurrent',()=>fixPhoto(ui.state?.cur));
   click('mb-frame',()=>setMode(1));
   click('mb-info',()=>setMode(0));
   click('nextPhoto',()=>runScreen('/api/cast?mode=frame&next=1','正在换一张照片'));
   click('redraw',()=>runScreen('/api/refresh','正在刷新本页'));
   click('intervalBtn',openInterval);
   click('ievSave',setIev);
+  on('iev','input',updatePreset);
+  on('iev','keydown',e=>{if(e.key==='Enter'&&!$('ievSave').disabled)setIev()});
   on('quickPrev','click',()=>groupStep(-1));
   on('quickNext','click',()=>groupStep(1));
   // 图库
-  on('reloadGallery','click',()=>{resetGallery();imgLs()});
-  click('unpin',()=>fixPhoto('0'));
+  on('reloadGallery','click',()=>imgLs(0,true));
+  click('unpin',()=>fixPhoto(library.fix));
   click('emptyAction',emptyAction);
   for(const b of all('[data-filter]'))b.addEventListener('click',()=>setFilter(b.dataset.filter));
   let searchTimer;
@@ -63,7 +59,22 @@ function bindAll() {
   click('ivdel',deletePhoto);
   click('ivfix',()=>fixPhoto(library.view));
   click('ivpush',ivPush);
+  on('imgv','close',()=>{
+    releaseDetail();library.view=null;
+    $('ivi').removeAttribute('src');thumbStep();
+  });
+  on('imgv','keydown',e=>{
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+      e.preventDefault();ivStep(e.key==='ArrowLeft'?-1:1);
+    }
+  });
   // 信息轮播
+  for(const [group,ids] of Object.entries(fields))for(const id of ids){
+    on(id,'input',()=>{
+      ui.dirty[group]=true;
+      updateDraftButtons();
+    });
+  }
   click('startInfo',()=>setMode(0));
   click('saveRotation',saveRotation);
   click('resetRotation',resetOrder);
@@ -72,7 +83,10 @@ function bindAll() {
   click('cdSave',()=>setCd(false));
   click('cdApply',()=>setCd(true));
   on('market','change',e=>act('/api/market?live='+e.target.value,'已提交行情更新方式'));
-  click('clearQuote',()=>act('/api/quote/clear','已清除金句缓存'));
+  click('clearQuote',async()=>{
+    if(await ask('清除金句缓存？','下次显示金句时将重新获取。','清除',true))
+      act('/api/quote/clear','已提交清除缓存请求');
+  });
   // 设备
   click('reloadDevice',()=>{poll();fsLoad()});
   on('bright','input',setBright);
@@ -85,9 +99,25 @@ function bindAll() {
   click('retry',()=>poll());
   click('askOK',()=>{$('ask').returnValue='yes';$('ask').close()});
   for(const b of all('[data-close]'))b.addEventListener('click',()=>b.closest('dialog')?.close());
+  for(const d of all('dialog'))d.addEventListener('click',e=>{
+    if(e.target!==d)return;
+    const r=d.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();
+  });
+  click('zimg',()=>$('zoom').close());
+  on('wifiDetails','toggle',()=>{
+    if(!$('wifiDetails').open&&$('pw').type==='text')togglePass();
+  });
   bindUpload();
   window.addEventListener('hashchange',route);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();shot()}});
+  for(const link of all('nav a'))link.addEventListener('click',()=>{
+    if(link.hash==='#'+ui.tab)window.scrollTo(0,0);
+  });
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();thumbStep()}});
+  window.addEventListener('beforeunload',e=>{
+    if(!iBusy&&!IMGS.length&&!Object.values(ui.dirty).some(Boolean))return;
+    e.preventDefault();e.returnValue=true;
+  });
 }
 function boot() {
   buildControls();
@@ -95,7 +125,11 @@ function boot() {
   route();
   refLoad();
   poll();
-  setInterval(poll,3000);
+  // Faster status while drawing; avoid full-speed polling in the background.
+  setInterval(()=>{
+    const delay=ui.offline?5000:inProgress()?950:2700;
+    if(Date.now()-ui.requested>=delay)poll();
+  },1000);
   setInterval(drawTimer,1000);
 }
 boot();

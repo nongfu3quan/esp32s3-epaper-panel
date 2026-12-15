@@ -27,16 +27,20 @@ static void cfgLoad()
   JsonDocument doc;
   bool loaded = false;
   for (const char* path : {"/config.json", "/config.bak"}) {
-    if (!SD.exists(path)) continue;
-    File f = SD.open(path, FILE_READ);
-    if (!f) continue;
-    size_t size = f.size();
-    // 手工编辑的文件可能有缩进，正常配置不到 1 KB。限定读取量，避免意外耗尽堆。
-    if (size && size <= 8192 && !deserializeJson(doc, f) && doc.is<JsonObject>()) {
-      loaded = true;
-      break;
+    // 卡忙时别因为一次空读而放弃已保存的网络配置。
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      if (attempt) delay(80);
+      File f = SD.open(path, FILE_READ);
+      if (!f) continue;
+      size_t size = f.size();
+      // 手工编辑的文件可能有缩进，正常配置不到 1 KB。限定读取量，避免意外耗尽堆。
+      if (size && size <= 8192 && !deserializeJson(doc, f) && doc.is<JsonObject>()) {
+        loaded = true;
+        break;
+      }
+      if (attempt == 2) Serial.printf("cfg: cannot parse %s\n", path);
     }
-    Serial.printf("cfg: cannot parse %s\n", path);
+    if (loaded) break;
   }
   if (!loaded) { cfgSanitize(cfg); return; }
   configDecode(doc, cfg);

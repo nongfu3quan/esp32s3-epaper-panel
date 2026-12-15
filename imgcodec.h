@@ -109,8 +109,27 @@ static void bmpHeader(uint8_t* b, uint32_t w, uint32_t h, uint32_t pixBytes)
 }
 
 
-// readAt(offset, dst, bytes) 负责短读重试。step=1 生成原图，step=5 生成缩略图。
-// 二者都用所有像素统计直方图，正序 / 倒序 BMP 的采样位置也完全相同。
+// 分段检查读卡预算，失败只重读当前段。限时在两次底层 I/O 之间生效。
+// 每段先按当前位置取，出错后由调用者重新打开文件并定位到段首。
+template<class Reader, class Expired>
+static bool bmpReadSpan(uint32_t off, uint8_t* buf, uint32_t n, Reader read, Expired expired)
+{
+  while (n) {
+    const uint32_t part = n > 4096 ? 4096 : n;
+    for (unsigned t = 0; ; ++t) {
+      if (expired()) return false;
+      if (read(off, buf, part, t)) break;
+      if (t == 2) return false;
+    }
+    off += part;
+    buf += part;
+    n -= part;
+  }
+  return true;
+}
+
+// readAt(offset, dst, bytes) 负责短读重试。step=1 原图，2 大图，5 缩略图。
+// 三者都用所有像素统计直方图，正序 / 倒序 BMP 的采样位置也完全相同。
 template<class ReadAt>
 static bool bmpDecode(const BmpInfo& b, ReadAt readAt, uint8_t* buf, size_t capacity,
                       uint8_t* out, int step, uint32_t (&hist)[256])

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
+import {page} from '../tools/pack-web.mjs';
 
 const root = new URL('../GDEY075Z08_Standalone/',import.meta.url);
 const assets = readFileSync(new URL('web_assets.h',root),'utf8');
@@ -14,8 +15,10 @@ const html = gunzipSync(bytes).toString();
 assert(!/<script src=|<link rel="stylesheet"/.test(html),'页面里还留着外链资源');
 const blocks = [...html.matchAll(/<script>\n([\s\S]*?)<\/script>/g)].map(m=>m[1]);
 assert.equal(blocks.length,4,'应内联 4 段脚本（app/gallery/upload/init）');
-assert(html.includes('<style>')||true);
-console.log('PASS: packed console '+html.length+' bytes, gzip '+bytes.length+' bytes, 4 inline scripts');
+assert(html.includes('<style>')&&html.includes('</style>'));
+assert.equal(html,page());
+assert(bytes.length<48063,'控制台传输量超过原始页面');
+console.log('PASS: packed console '+Buffer.byteLength(html)+' bytes, gzip '+bytes.length+' bytes, 4 inline scripts');
 
 // ---- 迷你 DOM ----
 class ClassList {
@@ -29,14 +32,14 @@ class ClassList {
 class Node {
   constructor(tag='div',id=''){
     this.tagName=tag.toUpperCase();this.id=id;this.children=[];this.parentNode=null;
-    this.attrs={};this.handlers={};this.dataset={};this.classList=new ClassList();
+    this.attrs={};this.handlers={};this.classList=new ClassList();
+    this.dataset=new Proxy({},{set:(target,key,value)=>Reflect.set(target,key,String(value))});
     this.style={setProperty(k,v){this[k]=v}};this.hidden=false;this.value='';this.text='';
     this.disabled=false;this.open=false;this.isConnected=true;this.width=0;this.height=0;
   }
   get className(){return this.classList.value}
   set className(v){this.classList.set=new Set(String(v).split(/\s+/).filter(Boolean))}
   get childElementCount(){return this.children.length}
-  get children_(){return this.children}
   get firstChild(){return this.children[0]}
   get firstElementChild(){return this.children[0]}
   get lastElementChild(){return this.children[this.children.length-1]}
@@ -61,7 +64,12 @@ class Node {
   click(){this.dispatch('click',{})}
   focus(){}
   blur(){}
-  checkValidity(){return true}
+  checkValidity(){
+    if(!this.value&&this.attrs.required!=null)return false;
+    if(this.attrs.type!=='number')return true;
+    const n=Number(this.value);
+    return Number.isInteger(n)&&n>=+(this.min??this.attrs.min??0)&&n<=+(this.max??this.attrs.max??Infinity);
+  }
   reportValidity(){return true}
   setCustomValidity(){}
   removeChild(n){this.children=this.children.filter(c=>c!==n);return n}
@@ -113,8 +121,9 @@ const ids=new Map();
 const stack=[body];
 const tagRe=/<(\/?)([a-z0-9]+)((?:\s+[^>]*?)?)(\/?)>|([^<]+)/gi;
 let m;
-const voidTags=new Set(['meta','link','input','br','img','hr','use','path','rect','circle','symbol','defs']);
-while((m=tagRe.exec(html))){
+const voidTags=new Set(['meta','link','input','br','img','hr']);
+const markup=html.replace(/<(script|style)>[\s\S]*?<\/\1>/g,'');
+while((m=tagRe.exec(markup))){
   if(m[5]!==undefined){
     const text=m[5].trim();
     if(text&&stack.length>1)stack[stack.length-1].append(new Text(text));
@@ -131,7 +140,9 @@ while((m=tagRe.exec(html))){
     if(key==='id')node.id=val;
     else if(key==='class')node.className=val;
     else if(key==='value')node.value=val;
-    else if(key.startsWith('data-'))node.dataset[key.slice(5)]=val;
+    else if(key==='hidden')node.hidden=true;
+    else if(key==='href'){node.hash=val;node.attrs.href=val}
+    else if(key.startsWith('data-')){node.dataset[key.slice(5)]=val;node.attrs[key]=val}
     else node.attrs[key]=val;
   }
   if(node.id){assert(!ids.has(node.id),'重复 id '+node.id);ids.set(node.id,node)}
@@ -140,10 +151,11 @@ while((m=tagRe.exec(html))){
 }
 const document={
   hidden:false,body,activeElement:null,
-  getElementById:id=>ids.get(id)||null,
+  getElementById:id=>ids.get(id)||body.querySelector('#'+id),
   querySelector:sel=>sel.startsWith('#')?ids.get(sel.slice(1))||null:body.querySelector(sel),
   querySelectorAll:sel=>{
-    if(sel==='nav a')return body.querySelectorAll('a').filter(a=>(a.getAttribute('href')||'').startsWith('#'));
+    if(sel==='nav a')return ids.get('tabs').children;
+    if(sel==='dialog[open]')return body.querySelectorAll('dialog').filter(d=>d.open);
     if(sel==='#pgs button')return (ids.get('pgs')?.children||[]).filter(c=>c.tagName==='BUTTON');
     if(sel==='#presets button')return (ids.get('presets')?.children||[]).filter(c=>c.tagName==='BUTTON');
     return body.querySelectorAll(sel);
@@ -167,31 +179,21 @@ console.log('PASS: '+referenced.size+' 个脚本引用元素全部存在，'+dec
 
 // ---- 运行环境 ----
 const state={ssid:'家里 "<&>',ip:'127.0.0.1',mode:1,page:7,turn:180,rssi:-45,up:600,bright:55,pm:127,
-  seq:'0,6,1,2,3,4,5',rev:1,city:'北京',pay:15,cdn:'旅行',cdd:'2028-01-01',ieve:300,cur:'a.bmp',fix:'',
+  seq:'0,6,1,2,3,4,5',rev:1,gver:0,city:'北京',pay:15,cdn:'旅行',cdd:'2028-01-01',ieve:300,cur:'a.bmp',fix:'',
   sdu:100,sdt:200,free:100000,left:120,stage:0,busy:false,pending:false,fl:0,save:1,led:'auto',live:0};
 const items=Array.from({length:83},(_,i)=>({n:i===1?"风景'照片.bmp":i+'.bmp',s:385078}));
 const refs=readFileSync(new URL('levels75.h',root),'utf8')
   .match(/IMG_REF\[21\] = \{([^}]+)\}/)[1].split(',').map(v=>parseFloat(v));
 const requests=[];const thumbSet=new Set();const thumbsOf=()=>thumbSet.size;
-let failNext=false,galleryBusy=false;
+let failNext=false,galleryBusy=false,galleryFault='',conflict=false;
 const shotCount=()=>requests.filter(r=>r.url.startsWith('/api/shot')).length;
 const timers=[];
-const timeouts=[];
-function fakeTimeout(fn,ms){timers.push({fn,ms,id:timers.length});return timers.length}
+function fakeTimeout(fn,ms){const id=timers.length+1;timers.push({fn,ms,id});return id}
 function fakeClear(id){const t=timers.find(x=>x.id===id);if(t)t.cancelled=true}
-async function runTimers(max=6){
-  for(let i=0;i<max;i++){
-    const t=timers.find(x=>!x.done&&!x.cancelled);
-    if(!t)return;
-    t.done=true;t.fn();
-    await flush();
-  }
-}
 const flush=()=>new Promise(r=>setImmediate(r));
 class FakeImage extends Node{
   constructor(){super('img');this.naturalWidth=800;this.naturalHeight=480}
   set src(v){this.attrs.src=v;this._src=v;
-    if(v.startsWith('/api/shot'))shots++;
     if(v.startsWith('/api/thumb'))thumbSet.add(v.split('&')[0]);queueMicrotask(()=>this.decode().then(()=>this.onload?.()))}
   get src(){return this._src||''}
 }
@@ -199,12 +201,36 @@ async function fetch(url,opts){
   requests.push({url,opts});
   if(failNext){failNext=false;return new Response('SD busy',{status:503})}
   if(url==='/api/ref')return Response.json({ref:refs,shadow:1.2});
+  if(url.startsWith('/api/thumb?'))return new Response(new Uint8Array(97078));
   if(url==='/api/state')return Response.json({...state});
+  if(url.startsWith('/api/pages?')){
+    const p=new URL(url,'http://fixture/').searchParams;
+    state.pm=+p.get('mask');state.seq=p.get('seq');state.turn=+p.get('turn');
+  }
   if(url.startsWith('/api/img?')){
     if(galleryBusy)return Response.json({items:null},{status:202});
     const start=+new URL(url,'http://fixture/').searchParams.get('start');
-    return Response.json({items:items.slice(start,start+40),next:start+40<items.length?start+40:undefined,
-      n:items.length,used:items.length*385078,fix:state.fix,cur:state.cur});
+    const page={items:items.slice(start,start+40),next:start+40<items.length?start+40:undefined,
+      n:items.length,used:items.length*385078,fix:state.fix,cur:state.cur,gver:state.gver};
+    if(start===40){
+      if(galleryFault==='version')page.gver++;
+      if(galleryFault==='busy')return Response.json({items:null},{status:202});
+      if(galleryFault==='duplicate')page.items[0]=items[0];
+      if(galleryFault==='changed')page.n++;
+      if(galleryFault==='truncated')page.items.pop();
+      if(galleryFault==='loop')page.next=start;
+    }
+    if(start===80&&galleryFault==='size')page.items[0]={...items[start],s:1};
+    return Response.json(page);
+  }
+  if(url==='/api/put'&&conflict){conflict=false;return new Response('file exists',{status:409})}
+  if(url.startsWith('/api/del?')){
+    const name=new URL(url,'http://fixture/').searchParams.get('name');
+    const pos=items.findIndex(it=>it.n===name);
+    assert(pos>=0);
+    items.splice(pos,1);
+    state.gver++;
+    if(state.fix===name)state.fix='';
   }
   return new Response('OK');
 }
@@ -238,17 +264,51 @@ console.log('PASS: 启动、状态渲染、预览去重（'+shotCount()+' 次抓
 
 // ---- 表单草稿与提交 ----
 document.activeElement=el('cdn');el('cdn').value='新计划';
-ctx.render(state);
-assert.equal(el('cdn').value,'新计划','轮询不能覆盖正在编辑的输入');
+el('cdn').dispatch('input');
 document.activeElement=null;
-el('city').value='杭州';ctx.setCity(false);await flush();
+ctx.render(state);
+assert.equal(el('cdn').value,'新计划','焦点移出后，轮询仍不能覆盖输入');
+el('turn').value='360';el('turn').dispatch('input');
+assert.equal(el('saveRotation').disabled,false);
+await ctx.poll();assert.equal(el('turn').value,'360');
+el('resetRotation').click();
+assert.equal(+el('turn').value,180);
+el('turn').value='240';el('turn').dispatch('input');
+ctx.pickMove(0,1);ctx.pickToggle(5);
+await ctx.poll();assert.equal(el('pageCount').textContent,'6 / 7');
+el('saveRotation').click();await flush();
+assert.equal(requests.at(-1).url,'/api/pages?mask=95&seq=6,0,1,2,3,4&turn=240');
+await ctx.poll();
+assert.equal(el('saveRotation').disabled,true);
+assert.equal(el('cdn').value,'新计划');
+assert.equal(ctx.asClock(86400),'24:00:00');
+assert.equal(ctx.asClock(59.2),'01:00');
+assert.equal(ctx.asClock(-.2),'00:00');
+state.busy=true;state.stage=2;await ctx.poll();
+assert.equal(el('shotmask').hidden,false);
+assert.equal(el('nextPhoto').disabled,true);
+assert.equal(el('countdown').textContent,'正在清屏');
+state.stage=14;await ctx.poll();
+assert.equal(el('countdown').textContent,'灰阶刷新 12 / 20');
+state.busy=false;state.stage=0;await ctx.poll();
+assert.equal(el('nextPhoto').disabled,false);
+assert.equal(el('shotmask').hidden,true);
+console.log('PASS: 失焦后保留草稿、停留时间单改、撤销、顺序和时长一次保存、真实刷新阶段');
+document.activeElement=null;
+el('city').value='杭州';el('city').dispatch('input');ctx.setCity(false);await flush();
 assert.equal(requests.at(-1).url,'/api/city?name=%E6%9D%AD%E5%B7%9E&apply=0');
+el('city').value='天津';el('city').dispatch('input');
+state.pending=true;await ctx.poll();state.city='杭州';state.pending=false;await ctx.poll();
+assert.equal(el('city').value,'天津','上一条命令成功后也要保留下一份草稿');
 ctx.openInterval();
 assert.equal(el('interval').open,true,'应打开停留时间对话框');
 assert.equal(el('intervalTitle').textContent,'照片停留时间');
 ctx.setIev();await flush();
 assert.equal(requests.at(-1).url,'/api/imgevery?sec=300');
 assert.equal(el('interval').open,false,'提交后对话框应关闭');
+ctx.openInterval();el('iev').value='1440';el('iev').dispatch('input');
+await ctx.setIev();
+assert.equal(requests.at(-1).url,'/api/imgevery?sec=86400');
 el('ssid').value=state.ssid;el('pw').value='a +#&?@=b';
 const pendingWifi=ctx.wifi();
 assert.equal(el('ask').open,true,'配网前应弹出确认');
@@ -274,7 +334,21 @@ const second=el('iwall').children[1];
 second.click();
 assert.equal(el('ivn').textContent,items[1].n);
 assert.equal(el('imgv').open,true);
+const largeTimer=()=>[...timers].reverse().find(t=>t.ms===220&&!t.cancelled);
+const largeCount=()=>requests.filter(r=>r.url.includes('&large=1')).length;
+const beforeLarge=largeCount();
+failNext=true;await largeTimer().fn();
+assert.equal(largeCount(),beforeLarge+1);
+const delayedLarge=[...timers].reverse().find(t=>t.ms===900&&!t.cancelled);
+assert(delayedLarge);
+await delayedLarge.fn();await flush();
+assert.equal(largeCount(),beforeLarge+2,'预览读卡失败应重试一次');
+assert.equal(el('ivi').src,'blob:x');
+ctx.ivOpen(items[3].n);
+const abandoned=largeTimer();
 el('imgv').close();
+await abandoned.fn();
+assert.equal(largeCount(),beforeLarge+2,'关掉预览不能继续取大图');
 const before=thumbsOf();
 state.cur=items[2].n;state.fix=items[1].n;
 await ctx.poll();await flush();await flush();
@@ -290,9 +364,107 @@ await ctx.imgLs();
 assert.match(el('ist').textContent,/自动重试/);
 assert.equal(el('iwall').children.length,83);
 galleryBusy=false;
-await runTimers(2);
+const lastRetry=()=>[...timers].reverse().find(t=>t.ms===3000&&!t.cancelled);
+const retry=lastRetry();
+assert(retry);retry.fn();await flush();await flush();
+assert.match(el('ist').textContent,/83 张照片/);
 assert.equal(el('iwall').children.length,83);
-console.log('PASS: 卡忙 202、3 秒重试、失败不清空图墙');
+galleryBusy=true;
+await ctx.imgLs();
+const stale=lastRetry();
+await ctx.imgLs();
+const count=requests.length;
+stale.fn();await flush();assert.equal(requests.length,count);
+for(let attempt=1;attempt<=6;attempt++){
+  const t=lastRetry();
+  assert(t&&!t.done);t.done=true;t.fn();await flush();await flush();
+}
+assert.match(el('ist').textContent,/稍后刷新/);
+galleryBusy=false;
+await ctx.imgLs();
+el('search').value='风景';ctx.displayGallery();
+assert.equal(el('iwall').childElementCount,1);
+el('search').value='no_match';ctx.displayGallery();el('emptyAction').click();
+assert.equal(el('search').value,'');assert.equal(el('iwall').childElementCount,83);
+ctx.setFilter('fix');assert.equal(el('iwall').childElementCount,1);
+ctx.setFilter('cur');assert.equal(el('iwall').childElementCount,1);
+ctx.setFilter('all');
+console.log('PASS: 搜索、当前和固定筛选、卡忙 202、延迟重试、取消旧请求及重试上限');
+
+const firstTile=el('iwall').firstChild;
+for(galleryFault of ['busy','duplicate','changed','truncated','loop','size','version']){
+  await ctx.imgLs();
+  assert(el('iwall').firstChild===firstTile,'遇到 '+galleryFault+' 应保留完整列表');
+  assert.equal(el('iwall').childElementCount,83);
+  assert.match(el('ist').textContent,/自动重试/);
+}
+galleryFault='';
+lastRetry().fn();await flush();await flush();
+assert.match(el('ist').textContent,/83 张照片/);
+assert(el('iwall').firstChild===firstTile,'恢复后相同列表应保留原来的缩略图');
+const freshStart=requests.length;
+await ctx.imgLs(0,true);await flush();
+assert.deepEqual(requests.slice(freshStart).filter(r=>r.url.startsWith('/api/img?')).map(r=>r.url),
+  ['/api/img?start=0&refresh=1','/api/img?start=40','/api/img?start=80']);
+state.gver++;
+const beforeSync=requests.length;
+await ctx.poll();await flush();await flush();
+assert.equal(requests.slice(beforeSync).filter(r=>r.url.startsWith('/api/img?')).length,3);
+console.log('PASS: 手动刷新只重扫一次、其他客户端更新、跨页版本保护、大图重试及取消');
+ctx.location.hash='#home';ctx.route();await flush();
+const beforeBoot=shotCount();
+state.up=12;state.rev=0;state.busy=true;state.stage=1;state.page=0;state.cur='';
+await ctx.poll();await flush();
+assert.equal(shotCount(),beforeBoot);
+assert.equal(el('current').textContent,'正在准备首屏');
+assert.equal(el('shot').hidden,true);
+state.up=55;state.rev=1;state.busy=false;state.stage=0;state.page=7;state.cur=items[0].n;
+await ctx.poll();await flush();await flush();
+assert.equal(shotCount(),beforeBoot+1);
+assert.equal(el('shot').hidden,false);
+assert.equal(el('quickCount').textContent,'83');
+console.log('PASS: 跨页中断、变更、重复与大小不一致时保留列表，重启后等待真实画面');
+
+// ---- 离线、重复操作和删除确认，仅发给本文件内的假设备 ----
+failNext=true;await ctx.poll();
+assert.equal(el('online').textContent,'连接不稳');
+failNext=true;await ctx.poll();
+assert.equal(el('online').textContent,'离线');
+assert.equal(el('nextPhoto').disabled,true);
+assert.equal(el('countdown').textContent,'--:--');
+const offlineCount=requests.length;
+el('nextPhoto').click();await flush();
+assert.equal(requests.length,offlineCount);
+await ctx.poll();await flush();
+assert.equal(el('online').textContent,'设备在线');
+assert.equal(el('city').value,'天津','重连应保留草稿');
+const nextCount=()=>requests.filter(r=>r.url==='/api/cast?mode=frame&next=1').length;
+const beforeNext=nextCount();
+el('nextPhoto').click();el('nextPhoto').click();await flush();
+assert.equal(nextCount(),beforeNext+1,'连续点击不能重复发送换图命令');
+await ctx.poll();assert.equal(el('nextPhoto').disabled,true);
+state.busy=true;state.stage=3;await ctx.poll();
+assert.equal(el('countdown').textContent,'灰阶刷新 1 / 20');
+state.busy=false;state.stage=0;state.rev++;state.cur=items[2].n;
+await ctx.poll();await flush();await flush();
+assert.equal(el('nextPhoto').disabled,false);
+ctx.location.hash='#gallery';ctx.route();await flush();await flush();
+const removed=items[1].n;
+ctx.ivOpen(removed);
+const cancelled=ctx.deletePhoto();
+assert.equal(el('ask').open,true);
+assert(el('askText').textContent.includes(removed));
+assert.match(el('askText').textContent,/取消固定/);
+el('ask').close();await cancelled;
+assert.equal(items.length,83);assert.equal(el('imgv').open,true);
+assert(!requests.some(r=>r.url.startsWith('/api/del?')));
+const confirmed=ctx.deletePhoto();el('askOK').click();await confirmed;await flush();await flush();
+assert.equal(items.length,82);
+assert.equal(el('imgv').open,false);
+assert.equal(el('iwall').children.length,82);
+assert(!items.some(x=>x.n===removed));
+assert.equal(state.fix,'');
+console.log('PASS: 断线重连、屏蔽重复换图、取消和确认删除、固定项清理');
 
 // ---- 上传：BMP 打包与灰度口径 ----
 const gray=Uint8Array.from({length:384000},(_,i)=>i%256);
@@ -309,6 +481,21 @@ const lut=ctx.iLut(lo,hi);
 assert.equal(lut[0],Math.round(refs[0]*255));
 assert.equal(lut[255],Math.round(refs.at(-1)*255));
 assert(lut.every((v,i)=>i===0||v>=lut[i-1]),'灰度映射必须单调');
+const taken=new Set(['01_img.bmp','01_img_2.bmp']);
+assert.equal(ctx.freeName('01_img',taken),'01_img_3.bmp');
+const job={name:'风景.png',g:gray};
+await ctx.putItem(job,0,taken);
+const sent=requests.at(-1);
+assert.equal(sent.url,'/api/put');assert.equal(sent.opts.headers['X-Create-Only'],'1');
+assert.equal(sent.opts.headers['X-Name'],'01_img_3.bmp');
+assert.equal(sent.opts.body.size,385078);
+assert.equal(job.ok,1);
+conflict=true;
+const other={name:'风景.png',g:gray};
+await ctx.putItem(other,0,taken);
+assert.equal(other.target,'01_img_5.bmp');
+assert.deepEqual(requests.slice(-2).map(r=>r.opts.headers['X-Name']),['01_img_4.bmp','01_img_5.bmp']);
+assert(requests.slice(-2).every(r=>r.opts.headers['X-Create-Only']==='1'));
 console.log('PASS: 浏览器 BMP 尺寸/行序、2–99% 拉伸、20 档映射单调');
 console.log('ALL PASS: 控制台交互测试');
 

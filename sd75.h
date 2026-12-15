@@ -2,6 +2,8 @@
 #pragma once
 #include <SD.h>
 #include <SPI.h>
+#include <driver/gpio.h>
+#include "sdlist75.h"
 #include <esp_system.h>
 #include <HTTPClient.h>
 #include <freertos/FreeRTOS.h>
@@ -11,14 +13,15 @@
 #define SD_SCK   47
 #define SD_MOSI  42   // 48 让给板载 WS2812（原 MOSI 在 48，与 RGB 灯同脚）
 #define SD_MISO  14
-#define SD_FREQ  12500000UL   // 40/25/10 MHz 都试过：25 下这张卡会整段"失联"一两秒（open 直接失败，
-// 出图就落到"没有图片"页）。12.5 MHz 读一张 385 KB 只多花 0.2 s，换来不丢图，值得。
+// 优先使用原卡速。挂载成功未必能稳定连续读，载入字库前还要检查实际读速。
+#define SD_FREQ  12500000UL
 #define SD_LOG   "/boot.log"
 #define SD_LOG1  "/boot.log.1"
 #define SD_LOG_MAX  (64UL * 1024UL)    // rotate at 64 KB, two generations = 128 KB cap
 
 SPIClass sdSPI(HSPI);
 bool sdOk = false;
+static uint32_t sdKHz = SD_FREQ / 1000U;  // 受 SdGuard 保护
 
 #include "sdguard75.h"
 
@@ -88,27 +91,89 @@ static bool sdWriteLine(const char* path, const char* s)
   return true;
 }
 
+// 在 SD 卡空闲时检查连续读取。使用字体文件，不碰用户照片与配置。
+// 没装字体的相框仍能用。区分文件确实不存在与控制器读失败。
+static bool sdProbe(uint32_t khz)
+{
+  constexpr uint32_t block = 4096, bytes = 64 * block;
+  File f;
+  for (const char* path : {"/fonts/msyh.ttc", "/fonts/ui.ttc", "/fonts/msyhbd.ttc"}) {
+    bool exists;
+    uint64_t size;
+    if (!sdFileInfo(path, exists, size)) return false;
+    if (!exists || size < bytes) continue;
+    f = SD.open(path, FILE_READ);
+    if (!f) return false;
+    break;
+  }
+  if (!f) return true;
+  uint8_t* buf = (uint8_t*)heap_caps_malloc(block, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf) return true;
+  const uint32_t start = millis(), limit = 150 + bytes * 14U / khz;
+  uint32_t done = 0;
+  while (done < bytes && uint32_t(millis() - start) < limit) {
+    if (f.read(buf, block) != block) break;
+    done += block;
+  }
+  const uint32_t elapsed = millis() - start;
+  heap_caps_free(buf);
+  const bool ok = done == bytes && elapsed <= limit;
+  Serial.printf("sd: %lu kHz probe %lu KiB in %lums%s\n", (unsigned long)khz,
+                (unsigned long)(done / 1024), (unsigned long)elapsed, ok ? "" : " slow or short");
+  return ok;
+}
+
+// 只调整 SD 自己的时钟和数据脚，不动屏幕总线。优先尝试较缓的边沿，
+// 随后回到默认驱动档位。在关掉所有文件后才能切换频率并重新挂载。
+struct SdMode { uint32_t hz; gpio_drive_cap_t drive; };
+static constexpr SdMode sdModes[] = {
+  {SD_FREQ, GPIO_DRIVE_CAP_0}, {SD_FREQ, GPIO_DRIVE_CAP_1}, {SD_FREQ, GPIO_DRIVE_CAP_DEFAULT},
+  {4000000, GPIO_DRIVE_CAP_0}, {4000000, GPIO_DRIVE_CAP_DEFAULT}, {2000000, GPIO_DRIVE_CAP_0}
+};
+static unsigned sdModeIndex = 0;
+
+static bool sdMount(unsigned i)
+{
+  const SdMode& mode = sdModes[i];
+  sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+  gpio_set_drive_capability((gpio_num_t)SD_SCK, mode.drive);
+  gpio_set_drive_capability((gpio_num_t)SD_MOSI, mode.drive);
+  gpio_pullup_en((gpio_num_t)SD_MISO);
+  return SD.begin(SD_CS, sdSPI, mode.hz);
+}
+
 bool sdBoot()
 {
   sdMuxInit();
   SdGuard guard;
   if (!guard.held) return false;
-  // SD's diskio never configures the bus, the pins have to be bound first.
-  sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-  for (int i = 0; i < 4 && !sdOk; i++) {
-    sdOk = SD.begin(SD_CS, sdSPI, SD_FREQ);
-    if (!sdOk) { delay(150); sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS); }
+  if (sdOk) return true;
+  constexpr unsigned count = sizeof(sdModes) / sizeof(sdModes[0]);
+  unsigned fallback = count;
+  for (unsigned i = 0; i < count; ++i) {
+    const unsigned index = (sdModeIndex + i) % count;
+    if (!sdMount(index)) { delay(120); continue; }
+    if (fallback == count) fallback = index;
+    if (sdProbe(sdModes[index].hz / 1000U)) {
+      sdModeIndex = index;
+      sdOk = true;
+      break;
+    }
+    SD.end();
+    delay(120);
   }
-  if (!sdOk) { Serial.printf("sd: mount failed at %lu MHz\n", (unsigned long)(SD_FREQ / 1000000)); return false; }
-
-  uint64_t mb = SD.cardSize() / (1024ULL * 1024ULL);
-  Serial.printf("sd: ok %llu MB %lu MHz\n", mb, (unsigned long)(SD_FREQ / 1000000));
-
+  if (!sdOk && fallback != count) {
+    sdModeIndex = fallback;
+    sdOk = sdMount(sdModeIndex);
+    Serial.println("sd: probe inconclusive, using first mountable mode");
+  }
+  if (!sdOk) { Serial.println("sd: mount failed"); return false; }
+  sdKHz = sdModes[sdModeIndex].hz / 1000U;
+  const uint64_t mb = SD.cardSize() / (1024ULL * 1024ULL);
+  Serial.printf("sd: ok %llu MB %lu kHz drive=%d\n", mb, (unsigned long)sdKHz,
+                (int)sdModes[sdModeIndex].drive);
   return true;
 }
-
-
-
 
 // ---------------------------------------------------------------------------
 // /sd/quotes/<slot>.txt -- one line per sentence, chosen by time of day so the

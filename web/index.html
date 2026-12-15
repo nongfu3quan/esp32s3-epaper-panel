@@ -57,7 +57,7 @@
  <div id="savewarn" class="notice" role="alert" hidden></div>
  <div id="job" class="notice" role="status" hidden><span class="spinner"></span><span id="jobt"></span><a href="#home" class="link">查看屏幕</a></div>
 
- <section id="home" class="view">
+ <section id="pane-home" class="view">
   <h1 class="sr">屏幕概览</h1>
   <div class="hero">
    <article class="card preview">
@@ -75,7 +75,7 @@
     <div class="row caption">
      <svg><use href="#photo"/></svg><span id="current" class="ell">等待设备连接</span>
      <button class="link push" id="pinCurrent" hidden><svg><use href="#pin"/></svg><span>固定此图</span></button>
-     <a class="link push" id="jumpSettings" href="#rotation" hidden>编辑轮播<svg><use href="#next"/></svg></a>
+     <span id="upNext" class="hint push" hidden></span>
     </div>
    </article>
    <div class="side">
@@ -128,13 +128,13 @@
   </article>
  </section>
 
- <section id="gallery" class="view" hidden>
+ <section id="pane-gallery" class="view" hidden>
   <div class="row view-title"><h1>照片图库</h1><span id="istn" class="count">—</span>
    <button id="reloadGallery" class="icon push" aria-label="刷新图库" title="刷新图库"><svg><use href="#refresh"/></svg></button>
    <button class="btn primary" data-upload><svg><use href="#upload"/></svg>上传照片</button>
   </div>
   <article id="uploadBox" class="card" hidden>
-   <div class="row"><h2>上传照片</h2><span class="count" id="icnt">0 张</span><button id="hideUpload" class="icon push" aria-label="收起上传区"><svg><use href="#close"/></svg></button></div>
+   <div class="row"><h2>待上传</h2><span class="count" id="icnt">0 张</span><button id="hideUpload" class="icon push" aria-label="收起上传区"><svg><use href="#close"/></svg></button></div>
    <div class="uploadLayout">
     <div>
      <button class="drop" id="choose"><svg><use href="#upload"/></svg><strong>选择照片或拖到这里</strong><span>支持批量选择，上传前可裁切</span></button>
@@ -144,9 +144,10 @@
     <div>
      <div id="ilist"></div>
      <div id="uploadMeter" class="bar" hidden><span></span></div>
-     <p class="hint" id="ilab" role="status">照片在本机转为 800 × 480 灰阶 BMP，每张约 376 KB。</p>
+     <p class="hint" id="ilab" role="status">照片在本机转为 800 × 480 灰阶 BMP，每张约 376 KB。同名照片会自动改名。</p>
      <div class="row">
       <button class="btn primary" id="uploadAll" disabled>开始上传</button><button class="link" id="clearQueue" disabled>清空队列</button>
+      <button class="link" id="stopUpload" hidden>停止后续上传</button>
      </div>
     </div>
    </div>
@@ -156,6 +157,7 @@
     <button aria-pressed="true" data-filter="all">全部</button>
     <button aria-pressed="false" data-filter="cur">屏幕上</button>
     <button aria-pressed="false" data-filter="fix">已固定</button>
+    <button aria-pressed="false" data-filter="recent" id="recent" hidden>刚上传</button>
    </div>
    <label class="search"><svg><use href="#i-search"/></svg><input type="search" id="search" aria-label="搜索文件名" placeholder="搜索照片名称"></label>
   </div>
@@ -163,7 +165,7 @@
   <div id="iwall" class="wall"></div>
   <div class="empty" id="empty" hidden><svg><use href="#photo"/></svg><h2 id="emptyTitle"></h2><button id="emptyAction" class="btn"></button></div>
  </section>
- <section id="rotation" class="view" hidden>
+ <section id="pane-rotation" class="view" hidden>
   <div class="row view-title"><h1>信息轮播</h1><span id="rotationState" class="hint"></span>
    <button class="btn primary slow push" id="startInfo"><svg><use href="#play"/></svg>开始轮播</button>
   </div>
@@ -201,7 +203,7 @@
   </div>
  </section>
 
- <section id="device" class="view" hidden>
+ <section id="pane-device" class="view" hidden>
   <div class="row view-title"><h1>设备设置</h1><button class="btn push" id="reloadDevice"><svg><use href="#refresh"/></svg>刷新状态</button></div>
   <div class="columns">
    <div class="column">
@@ -244,7 +246,7 @@
  </section>
 </main>
 
-<dialog id="interval">
+<dialog id="interval" aria-labelledby="intervalTitle">
  <div class="row"><h2 id="intervalTitle">照片停留时间</h2><button class="icon push" data-close aria-label="关闭"><svg><use href="#close"/></svg></button></div>
  <div id="presets" class="presets"></div>
  <label for="iev">自定义时长</label>
@@ -275,6 +277,7 @@
  <canvas id="cvc" width="800" height="480" tabindex="0" aria-label="裁切照片，拖动或用方向键移动"></canvas>
  <p class="hint">拖动调整位置，滚轮或双指缩放。裁切区域为 800 × 480。</p>
  <div class="row crop-buttons">
+  <button class="btn" id="grayPreview" aria-pressed="false">灰阶预览</button>
   <button class="btn" id="less" aria-label="缩小">−</button>
   <button class="btn" id="more" aria-label="放大">＋</button>
   <button class="btn" id="fill">铺满</button><button class="btn" id="whole">整图</button>

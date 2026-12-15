@@ -147,7 +147,8 @@ static void webDiskStats()
 {
   SdGuard guard(250);
   if (!guard.held || !sdOk) return;
-  uint64_t total = SD.totalBytes(), used = SD.usedBytes();
+  uint64_t total, used;
+  if (!sdReadSpace(total, used)) return;
   portENTER_CRITICAL(&stateMux);
   gSdTotal = total;
   gSdUsed = used;
@@ -202,6 +203,7 @@ static void handleState()
   doc["pending"] = webApplying.load() || (webCommands && uxQueueMessagesWaiting(webCommands));
   doc["save"] = webSaveState.load();
   doc["rev"] = shotRevision.load();
+  doc["gver"] = gGallery.revision.load();
   doc["sdt"] = total;
   doc["sdu"] = used;
   sendJson(doc);
@@ -239,56 +241,56 @@ static void handleCd()
 }
 
 // ---------------------------------------------------------------- 存储面板
-static uint32_t fsFileSize(const char* p)
+static void sendSdRetry()
 {
-  if (!SD.exists(p)) return 0;
-  File f = SD.open(p, FILE_READ);
-  if (!f) return 0;
-  uint32_t s = (uint32_t)f.size();
-  f.close();
-  return s;
-}
-
-static uint32_t fsDirSum(const char* dir, int* cnt)
-{
-  File d = SD.open(dir);
-  if (!d || !d.isDirectory()) { if (d) d.close(); return 0; }
-  uint32_t sum = 0; int n = 0;
-  File e = d.openNextFile();
-  while (e) {
-    if (!e.isDirectory()) { sum += (uint32_t)e.size(); n++; }
-    e.close();
-    e = d.openNextFile();
-  }
-  d.close();
-  if (cnt) *cnt = n;
-  return sum;
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(202, "application/json", "{\"items\":null,\"retry\":\"sd\"}");
 }
 
 static void handleFs()
 {
   SdGuard guard(500);
-  if (!guard.held || !sdOk) { web.send(202, "application/json", "{\"items\":null}"); return; }
+  if (!guard.held || !sdOk) { sendSdRetry(); return; }
   JsonDocument doc;
-  doc["total"] = SD.totalBytes();
-  doc["used"] = SD.usedBytes();
+  uint64_t total, used;
+  if (!sdReadSpace(total, used)) {
+    guard.release();
+    sendSdRetry();
+    return;
+  }
+  doc["total"] = total;
+  doc["used"] = used;
   JsonArray items = doc["items"].to<JsonArray>();
-  auto add = [&](const char* name, uint32_t size, int count = 0) {
+  auto add = [&](const char* name, uint64_t size, int count = 0) {
     JsonObject item = items.add<JsonObject>();
     item["n"] = name;
     item["s"] = size;
     if (count) item["c"] = count;
   };
-  add("/config.json", fsFileSize("/config.json"));
-  for (const char* path : {"/fonts", "/quotes", "/img"}) {
+  bool complete = true;
+  auto fileSize = [&](const char* path) {
+    bool exists;
+    uint64_t bytes = 0;
+    if (complete && !sdFileInfo(path, exists, bytes)) complete = false;
+    return bytes;
+  };
+  add("/config.json", fileSize("/config.json"));
+  for (const char* path : {"/fonts", "/quotes", IMG_DIR}) {
     int count = 0;
-    uint32_t bytes = fsDirSum(path, &count);
+    uint64_t bytes = 0;
+    if (!complete) break;
+    complete = sdWalkDir(path, [&](const char*, uint64_t size) {
+      bytes += size;
+      ++count;
+    });
     add(path, bytes, count);
   }
-  add("/quotes/cache.txt", fsFileSize("/quotes/cache.txt"));
-  add("/boot.log", fsFileSize("/boot.log") + fsFileSize("/boot.log.1"));
+  add("/quotes/cache.txt", fileSize("/quotes/cache.txt"));
+  uint64_t logs = fileSize(SD_LOG);
+  add(SD_LOG, logs + fileSize(SD_LOG1));
   guard.release();
-  sendJson(doc);
+  if (complete) sendJson(doc);
+  else sendSdRetry();
 }
 
 static void handleLogClear()
@@ -332,9 +334,18 @@ static int storeUpload()
   if (!sdOk || (!SD.exists(IMG_DIR) && !SD.mkdir(IMG_DIR))) return 507;
   String path = String(IMG_DIR) + "/" + gUpName;
   // 新网页默认只创建。沿用旧接口的工具仍可显式上传同名替换。
-  if (web.header("X-Create-Only") == "1" && SD.exists(path)) return 409;
+  if (web.header("X-Create-Only") == "1") {
+    bool exists;
+    uint64_t size;
+    if (!sdFileInfo(path.c_str(), exists, size)) return 503;
+    if (exists) return 409;
+    // 断电后可能只有旧照片的备份，不能在恢复旧文件后又用新照片覆盖它。
+    if (!sdFileInfo((path + ".bak").c_str(), exists, size)) return 503;
+    if (exists) return 409;
+  }
   bool ok = replaceFile(SD, path.c_str(), (path + ".part").c_str(), (path + ".bak").c_str(),
                         gUpBuf, gUpGot);
+  gGallery.changed();
   if (!ok) return 507;
   thCacheDrop(gUpName);
   return 200;
@@ -385,32 +396,29 @@ static void handlePutDone()
 static void handleImgList()
 {
   SdGuard guard(500);
-  if (!guard.held || !sdOk) { web.send(202, "application/json", "{\"items\":null}"); return; }
+  if (!guard.held || !sdOk) { sendSdRetry(); return; }
   int start = web.arg("start").toInt();
   if (start < 0) start = 0;
   char current[sizeof(publishedImage)];
   Cfg c = webReadCfg(current);
   JsonDocument doc;
   JsonArray items = doc["items"].to<JsonArray>();
-  int n = 0;
-  uint64_t sum = 0;
-  {
-    File d = SD.open(IMG_DIR);
-    if (d && d.isDirectory()) {
-      for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-        if (f.isDirectory()) continue;
-        String nm = imgBaseName(f.name());
-        if (!imgIsBmp(nm)) continue;
-        size_t size = f.size();
-        sum += size;
-        if (n++ < start || items.size() >= 40) continue;
-        JsonObject it = items.add<JsonObject>();
-        it["n"] = nm;
-        it["s"] = size;
-      }
-    }
+  if (!gGallery.entries) {
+    const size_t bytes = sizeof(GalleryIndex::Entry) * GalleryIndex::Capacity;
+    gGallery.entries = (GalleryIndex::Entry*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    gGallery.count = -1;
   }
+  const bool fresh = start == 0 && web.arg("refresh") == "1";
+  bool complete = gGallery.readPage(IMG_DIR, start, millis(), fresh, [&](const char* name, uint64_t size) {
+    JsonObject it = items.add<JsonObject>();
+    it["n"] = String(name);  // FILINFO 的缓冲区在下一次遍历时会被复用
+    it["s"] = size;
+  });
+  const int n = gGallery.count;
+  const uint64_t sum = gGallery.bytes;
+  doc["gver"] = gGallery.revision.load();
   guard.release();
+  if (!complete) { sendSdRetry(); return; }
   doc["n"] = n;
   doc["used"] = sum;
   doc["fix"] = c.imgFix;
@@ -436,6 +444,7 @@ static void handleImgDel()
     guard.release();
     web.send(404, "text/plain; charset=utf-8", "未找到图片或删除失败"); return;
   }
+  gGallery.changed();
   guard.release();
   thCacheDrop(nm);
   WebCommand cmd{Action::Deleted};
@@ -543,8 +552,13 @@ static void handleThumb()
   if (!gShotSend) { web.send(507, "text/plain", "no psram"); return; }
   uint8_t* g = gShotSend + BMP_HDR;
   static uint32_t hist[256];
-  if (!imgDecodeFile(String(IMG_DIR) + "/" + nm, g, large ? 2 : 5, hist)) {
-    web.send(400, "text/plain", "cannot read BMP"); return;
+  bool unavailable = false;
+  if (!imgDecodeFile(String(IMG_DIR) + "/" + nm, g, large ? 2 : 5, hist, &unavailable)) {
+    if (unavailable) {
+      web.sendHeader("Retry-After", "1");
+      web.send(503, "text/plain", "SD busy");
+    } else web.send(400, "text/plain", "invalid BMP");
+    return;
   }
   uint8_t lut[256];
   bmpLevelLut(hist, IMG_W * IMG_H, IMG_REF, IMG_NLV, IMG_SHADOW, lut);
@@ -811,7 +825,6 @@ static void webBegin()
   webPublishCfg();
   shotLock = xSemaphoreCreateMutex();
   gShotFile = (uint8_t*)heap_caps_malloc(SNAP_MAX, MALLOC_CAP_SPIRAM);
-  webShotPublish(false);
   webDiskStats();
   gSdStatAt = millis();
   static const char* upKeys[] = {"X-Name", "X-Create-Only"};

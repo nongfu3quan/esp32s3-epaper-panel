@@ -70,10 +70,17 @@ static bool usePrefetched(bool){return false;}
 static void enterPage(Env&){} static void drawPage(Env&){}
 static void wipeWhite(){++wipes;}
 static void paintClock(const struct tm&){} static void clockTick(const struct tm&){}
-static void quoteCacheFlush(){} static void webShotPublish(bool){}
-static void panelShowBW(){screens.push_back(page);}
+static uint32_t displayed=0;
+static void quoteCacheFlush(){} static void webShotPublish(bool){
+  assert(gInfoAt==displayed && remainingSeconds(nowMs,gInfoAt,cfg.turn)==cfg.turn);
+}
+static void panelShowBW(){nowMs+=2000;displayed=nowMs;screens.push_back(page);}
 static uint32_t blackPixels(){return 0;}
-static void sdLogPage(const char*,uint32_t,uint32_t){}
+static void sdLogPage(const char*,uint32_t,uint32_t){
+  assert(!gDrawing && gInfoAt==displayed);
+  nowMs+=1250;
+  assert(remainingSeconds(nowMs,gInfoAt,cfg.turn)==uint32_t(cfg.turn-1));
+}
 static void ledPulseWhite(int){} static void prewarmGlyphs(){}
 static void prefetchPage(Env&){if(atPrefetch)atPrefetch();}
 static void simulatedLocalTime(const time_t*,tm* t){*t={};}
@@ -82,6 +89,10 @@ static void simulatedLocalTime(const time_t*,tm* t){*t={};}
 #undef localtime_r
 
 int main(){
+  cfg.mode=MODE_INFO;
+  gImgAt=UINT32_MAX-2500;
+  nowMs=gImgAt+1300; // simulated log time after the photo was published
+  assert(!holdImage() && nowMs-gImgAt==IMG_HOLD);
   cfg.mode=MODE_FRAME;
   cfg.imgEvery=86400;
   strcpy(cfg.imgFix,"fixed.bmp");
@@ -115,8 +126,10 @@ int main(){
   cfg.turn=10;
   appLoop();
   assert(screens.back()==6 && flushes==1 && wipes==0 && photos.size()==6);
+  assert(nowMs-displayed==10000 && gInfoAt==displayed);
   appLoop();
   assert(screens.back()==1 && flushes==1 && wipes==1);
+  assert(nowMs-displayed==10000 && gInfoAt==displayed);
   appLoop();
   assert(screens.back()==6 && flushes==2 && wipes==1);
   queue.push_back({Action::Pages,2,false,"1"});

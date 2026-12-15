@@ -193,6 +193,10 @@ td:last-child{text-align:right;color:var(--sub)}
 .queueItem{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
 .queueItem img,.queueItem .blank{background:#eeefec;border-radius:7px;display:block;width:90px;aspect-ratio:5/3}
 .queueItem>div{min-width:0;flex:1;font-size:14px;overflow-wrap:anywhere}
+.queueItem .thumbEdit{overflow:hidden;border-radius:7px}
+.queueItem .hint.error{color:var(--error)}
+#grayPreview[aria-pressed=true]{background:var(--tint);border-color:#e7a289;color:var(--deep)}
+#cropname{flex:1}
 #uploadMeter{margin-top:14px}
 /* Connection, modal sheets and feedback */
 .notice{border-radius:11px;padding:12px 16px;gap:10px;font-size:14px;margin-bottom:18px;background:#fff1dc;color:#8e4716;border:1px solid #efdbc0;overflow-wrap:anywhere}
@@ -224,6 +228,10 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
 #cvc{display:block;width:100%;margin:12px auto;max-width:95vh;aspect-ratio:5/3;touch-action:none;cursor:move;border-radius:10px;border:1px solid var(--border)}
 .crop-buttons{gap:8px;flex-wrap:wrap}
 .crop-buttons .btn{padding-inline:13px}
+@media(min-width:721px){
+ header{position:sticky;top:0;z-index:8}
+ html{scroll-padding-top:88px}
+}
 @media(hover:hover){
  button.icon:enabled:hover,.seg button[aria-pressed=false]:enabled:hover{color:var(--ink);background:#eeefec}
  .btn:not(:disabled):hover{background:#f5f6f3;border-color:#c8cbc3}
@@ -275,7 +283,7 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
  #msg{bottom:calc(78px + env(safe-area-inset-bottom))}
  main{padding-block:16px calc(92px + env(safe-area-inset-bottom))}
  .hero,.side{display:contents}
- #home{display:flex;flex-direction:column;gap:var(--gap)}
+ #pane-home{display:flex;flex-direction:column;gap:var(--gap)}
  .stats{order:4}
  .quick{margin-top:0}
  .columns,.uploadLayout{grid-template-columns:1fr}
@@ -316,6 +324,7 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
  #colors{gap:9px}
 }
 @media(max-width:510px){
+ .filters button{padding-inline:7px}
  .wall{grid-template-columns:repeat(2,minmax(0,1fr))}
  .thumb:before,.thumb:after{font-size:10px;line-height:17px;top:4px;padding:0 4px}
  .cur .thumb:before{left:4px}
@@ -324,6 +333,7 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
  #strip .fx.cur .thumb:after{top:auto;bottom:4px}
 }
 @media(max-width:380px){
+ .filters button{padding-inline:4px;font-size:13px}
  :root{--pad:14px;--gap:12px}
  .wrap{width:calc(100% - 20px)}
  .btn,.seg button{font-size:13px;gap:5px;padding-inline:9px}
@@ -339,6 +349,17 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
  #colors .color{width:30px;height:30px}
  .crop-buttons,.queueItem{gap:4px}
  dialog{padding:15px}
+}
+@media(max-width:720px) and (max-height:740px){
+ .header-inner{height:50px}
+ main{padding-top:10px}
+ .card{padding-block:12px}
+ #pane-home{gap:10px}
+ .preview{gap:5px}
+ .playback{gap:9px}
+ .playback>.row:first-child{display:none}
+ .clock{margin-bottom:6px;font-size:32px;min-height:36px}
+ .seg button{min-height:36px}
 }
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}

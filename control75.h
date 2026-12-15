@@ -109,7 +109,6 @@ static inline int nextEnabled(const Cfg& cfg, int current, bool* wrap)
   return firstEnabled(cfg);
 }
 
-// 只比较无符号时间差，跨 millis() 回绕仍适用。间隔修改后从新的起点算。
 // 起点、间隔与调度器共用。先做无符号减法，再向上取整到秒。
 static inline uint32_t remainingSeconds(uint32_t now, uint32_t start, uint32_t seconds)
 {
@@ -117,6 +116,7 @@ static inline uint32_t remainingSeconds(uint32_t now, uint32_t start, uint32_t s
   return elapsed >= seconds ? 0U : seconds - elapsed;
 }
 
+// 只比较无符号时间差，跨 millis() 回绕仍适用。间隔修改后从新的起点算。
 static inline bool frameDue(uint32_t now, uint32_t start, uint32_t seconds)
 {
   return uint32_t(now - start) >= seconds * 1000U;

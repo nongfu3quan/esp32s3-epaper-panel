@@ -11,6 +11,7 @@
 #include "imgcodec.h"
 #include "control75.h"
 #include "sdguard75.h"
+#include "sdlist75.h"
 
 #define IMG_DIR "/img"
 #define IMG_W SCR_W
@@ -23,6 +24,7 @@ static uint8_t* gImgAll = nullptr;   // 48000 字节：最终要上墨的全部�
 static uint8_t* gImgOld = nullptr;   // 48000 字节：本轮不再驱动的有墨像素
 // 网页只读进度，0 空闲，1 读图，2 清屏，3..22 对应灰阶第 1..20 轮。
 static std::atomic<uint8_t> gPhotoStep{0};
+static GalleryIndex gGallery;
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
 // 固定哪张是配置项（cfg.imgFix，落盘），这里不再存一份内存副本：
 // 原来 gImgForce 和它说的是同一件事，重启后内存那份就丢，网页还显示“已固定”。
@@ -49,6 +51,7 @@ static bool imgRemount()
   Serial.println("SD remount");
   sdLogClose();
   ftCloseSd();
+  gGallery.changed();
   SD.end();
   sdOk = false;
   delay(120);
@@ -60,75 +63,63 @@ static bool imgIsBmp(const String& n)
   return n.length() == strlen(n.c_str()) && validBmpName(n.c_str());
 }
 
-static String imgBaseName(const String& p)
-{
-  int s = p.lastIndexOf('/');
-  return (s < 0) ? p : p.substring(s + 1);
-}
-
 // 蓄水池抽样。一次遍历，等概率选择可用的其它图片，只有一张时才重复。
 // 跳过本轮读坏的文件，无需再次抽取同一坏文件。
 static String imgPick(const String* bad = nullptr, int nbad = 0)
 {
   SdGuard guard;
-  if (!guard.held) return String();
-  File d = SD.open(IMG_DIR);
-  if (!d || !d.isDirectory()) return String();
+  if (!guard.held || !sdOk) return String();
   uint32_t count = 0;
   String pick, previous;
-  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
-    if (f.isDirectory()) continue;
-    String nm = imgBaseName(f.name());
-    f.close();
-    if (!imgIsBmp(nm)) continue;
-    bool skip = false;
-    for (int j = 0; j < nbad; ++j) if (nm == bad[j]) { skip = true; break; }
-    if (skip) continue;
-    if (nm == gImgLast) { previous = nm; continue; }
-    if (esp_random() % ++count == 0) pick = nm;
-  }
+  const bool complete = sdWalkDir(IMG_DIR, [&](const char* name, uint64_t) {
+    if (!validBmpName(name)) return;
+    for (int j = 0; j < nbad; ++j) if (bad[j] == name) return;
+    if (gImgLast == name) { previous = name; return; }
+    if (esp_random() % ++count == 0) pick = name;
+  });
+  if (!complete) return String();
   return count ? pick : previous;
 }
 
 // ---------------------------------------------------------------- 读图 + 量化
-// 这张卡在 25 MHz 下偶发读错（同一文件这次读得出、下次整行丢），逐行 480 次小块读
-// 等于给卡 480 次犯错机会，所以改成一次读 16 行：事务数从 480 降到 30，
-// 每块读坏了原地 seek 回去重读，最多 3 次。open/读头也各给 3 次机会。
-static const int IMG_CH_ROWS = 16;
-static uint8_t* gImgChunk = nullptr;   // rowB(≤2400) × 16 的暂存块，PSRAM
+// 只在同任务持有卡锁时复用缓冲。网页与上屏各自有读卡预算，
+// 卡忙时先返回让浏览器重试，避免一次 HTTP 请求把排版拦住几十秒。
+static constexpr int IMG_CH_ROWS = 16;
+static uint8_t* gImgChunk = nullptr;
 
-static bool imgOpenRetry(const String& path, File& f)
+static bool imgDecodeFile(const String& path, uint8_t* dst, int step, uint32_t (&hist)[256],
+                          bool* unavailable = nullptr)
 {
-  for (int t = 0; t < 4; t++) {
-    f = SD.open(path, FILE_READ);
-    if (f) return true;
-    delay(30);
-  }
-  return false;
-}
-
-// 上屏与缩略图共用分块缓冲区，持卡锁到读完为止，计算和网络发送期间已释放。
-static bool imgDecodeFile(const String& path, uint8_t* dst, int step, uint32_t (&hist)[256])
-{
-  SdGuard guard;
-  if (!guard.held) return false;
+  const bool preview = step > 1;
+  if (unavailable) *unavailable = true;
+  SdGuard guard(preview ? 450 : 20000);
+  if (!guard.held || !sdOk) return false;
+  const uint32_t start = millis();
+  uint32_t limit = preview ? 1800 : 15000;
+  auto expired = [&]() { return uint32_t(millis() - start) >= limit; };
   File f;
-  if (!imgOpenRetry(path, f)) return false;
+  auto read = [&](uint32_t off, uint8_t* buf, uint32_t n, unsigned retry) {
+    if (retry) { f.close(); delay(12); }
+    if (!f) f = SD.open(path, FILE_READ);
+    if (!f || expired()) return false;
+    if (f.position() != off && !f.seek(off)) return false;
+    return !expired() && f.read(buf, n) == n;
+  };
   auto readAt = [&](uint32_t off, uint8_t* buf, uint32_t n) {
-    for (int t = 0; t < 3; ++t) {
-      if ((f.position() == off || f.seek(off)) && f.read(buf, n) == n) return true;
-      if (t == 1) {
-        f.close();
-        if (!imgOpenRetry(path, f)) return false;
-      }
-      delay(5);
-    }
-    return false;
+    const bool ok = bmpReadSpan(off, buf, n, read, expired);
+    if (unavailable) *unavailable = !ok;
+    if (ok && !preview) beat();
+    return ok;
   };
   uint8_t hdr[54];
   if (!readAt(0, hdr, sizeof(hdr))) return false;
   BmpInfo bi = bmpParse(hdr, f.size(), IMG_W, IMG_H);
   if (!bi.ok) return false;
+  if (preview) {
+    // 允许较低档位和 24 位照片完成传输，同时留出响应下一次状态查询的机会。
+    const uint32_t allowance = 1400U + 12U * bi.rowB * IMG_H / sdKHz;
+    limit = allowance < 10000U ? allowance : 10000U;
+  }
   constexpr size_t cap = (size_t)IMG_W * 3 * IMG_CH_ROWS;
   if (!gImgChunk) gImgChunk = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   return bmpDecode(bi, readAt, gImgChunk, bi.rowB * IMG_CH_ROWS, dst, step, hist);

@@ -16,7 +16,7 @@ const bytes = n => new TextEncoder().encode(n).length;
 const PAGES = ['天气','日历','行情','倒计时','金句','热点','黄历'];
 const MODES = ['信息轮播','电子相框'];
 const ui = {
-  state:null, tab:'home', synced:0, offline:true, failures:0, polling:false,
+  state:null, tab:'home', synced:0, requested:0, offline:true, failures:0, polling:false,
   generation:0, action:null, lastShot:-1, shotBusy:false, saving:{}, dirty:{}
 };
 
@@ -155,11 +155,14 @@ function drawTimer() {
   $('countdown').classList.toggle('working',active);
   progress('meter',noTimer?0:active?(s.stage>=3?(s.stage-2)/20:0):1-left/total,active&&!(s.stage>=3));
   const refreshing=active&&(s.busy||s.fl||ui.action);
-  show('shotmask',refreshing);
-  text('shotmsk',label);
+  const stale=ui.lastShot!==s.rev&&ui.lastShot>=0&&!ui.offline;
+  show('shotmask',refreshing||stale);
+  text('shotmsk',refreshing?label:stale?'正在更新预览':'');
   show('job',active&&ui.tab!=='home');
   text('jobt',label);
   for(const el of all('.slow')) el.disabled=ui.offline||waiting||iBusy;
+  $('pinCurrent').disabled=!!(ui.offline||s.pending||stale);
+  $('shotreload').disabled=ui.offline||ui.shotBusy||!s.rev;
 }
 async function runScreen(url,title) {
   if(!canStart()) return false;
@@ -182,7 +185,7 @@ async function setMode(mode) {
 let currentShotURL='';
 async function shot(force=false) {
   const rev=ui.state?.rev;
-  if(ui.shotBusy||ui.offline||document.hidden||rev==null||(!force&&ui.lastShot===rev))return;
+  if(ui.shotBusy||ui.offline||document.hidden||!rev||(!force&&ui.lastShot===rev))return;
   ui.shotBusy=true;
   $('shotreload').disabled=true;
   try {
@@ -192,6 +195,7 @@ async function shot(force=false) {
     const probe=new Image();
     probe.src=url;
     try {await probe.decode()} catch(e){URL.revokeObjectURL(url);throw e}
+    if(ui.state.rev!==rev){URL.revokeObjectURL(url);return}
     currentShotURL=url;
     $('shot').src=url;
     if($('zoom').open) $('zimg').src=url;
@@ -201,7 +205,7 @@ async function shot(force=false) {
   } catch(e) {
     text('shotEmpty','预览暂不可用，稍后自动重试');
     if(force)toast('预览获取失败，请稍后重试');
-  } finally {ui.shotBusy=false;$('shotreload').disabled=false}
+  } finally {ui.shotBusy=false;drawTimer()}
 }
 function expand() {
   if(!currentShotURL){shot(true);return}
@@ -213,7 +217,7 @@ function connection(state,label){
 }
 async function poll() {
   if(document.hidden||ui.polling||iBusy) return;
-  ui.polling=true;
+  ui.polling=true;ui.requested=Date.now();
   const generation=ui.generation;
   let s;
   try {
@@ -230,6 +234,11 @@ async function poll() {
   const reconnect=ui.offline;
   if(prev&&(s.up<prev.up||s.rev<prev.rev)) {
     ui.lastShot=-1;ui.action=null;
+    if($('zoom').open)$('zoom').close();
+    if(currentShotURL)URL.revokeObjectURL(currentShotURL);
+    currentShotURL='';
+    show('shot',false);show('shotEmpty',true);
+    text('shotEmpty','正在获取屏幕预览…');
     resetGallery();
   }
   ui.offline=false;ui.failures=0;ui.synced=Date.now();ui.state=s;
@@ -255,7 +264,7 @@ function route() {
   const tab=['home','gallery','rotation','device'].includes(name)?name:'home';
   ui.tab=tab;
   for(const d of all('dialog[open]'))d.close();
-  for(const v of all('.view')) v.hidden=v.id!==tab;
+  for(const v of all('.view')) v.hidden=v.id!=='pane-'+tab;
   for(const a of all('nav a')) {
     if(a.hash==='#'+tab)a.setAttribute('aria-current','page');
     else a.removeAttribute('aria-current');
@@ -272,13 +281,19 @@ function render(s) {
   text('signal',s.rssi+' dBm');
   text('uptime',uptime(s.up));
   text('storage',s.sdt?size(s.sdu)+' / '+size(s.sdt):'未挂载');
-  text('current',s.page===7?(s.cur||'未能显示照片，请检查图库'):(PAGES[s.page]||'正在启动'));
+  if(!s.rev)text('shotEmpty',s.busy?'第一幅画面完成后会自动显示':'正在等待屏幕预览…');
+  text('current',!s.rev&&s.busy?'正在准备首屏':s.page===7?(s.cur||'未能显示照片，请检查图库'):(PAGES[s.page]||'正在启动'));
   $('current').title=$('current').textContent;
   const pin=$('pinCurrent'),fixed=s.cur&&s.cur===s.fix;
   show('pinCurrent',frame&&!!s.cur);
   pin.querySelector('span').textContent=fixed?'取消固定':'固定此图';
-  pressed(pin,fixed);pin.disabled=!!s.pending;
-  show('jumpSettings',!frame);
+  pressed(pin,fixed);
+  show('upNext',!frame);
+  if(!frame){
+    const seq=String(s.seq||'0').split(',').map(Number);
+    const next=seq[(seq.indexOf(s.page)+1)%seq.length];
+    text('upNext',s.page===7?'临时显示':seq.length===1?'单页播放':'下一页 · '+PAGES[next]);
+  }
   show('frameActions',frame);show('infoActions',!frame);
   show('quick',frame);show('jump',!frame);
   show('startInfo',frame);
@@ -289,7 +304,7 @@ function render(s) {
   text('rotationState',frame?'当前为电子相框':'正在轮播');
   text('intervalText','停留 '+duration(frame?s.ieve:s.turn));
   $('intervalBtn').disabled=s.pending;
-  all('#pgs button').forEach((b,i)=>{
+  all('#pgs button').forEach(b=>{
     const selected=s.page===Number(b.dataset.n);
     b.classList.toggle('on',selected);pressed(b,selected);
   });
@@ -513,6 +528,9 @@ async function wifi() {
   if(!await ask('更换 Wi-Fi 并重启？','设备将连接“'+ssid+'”。请核对密码，若无法联网，可能需要取出 SD 卡修改配置。','保存并重启'))return;
   $('wifiSave').disabled=true;
   const ok=await act('/api/wifi/connect','配网已提交，更改保存后设备将重启',{method:'POST',body:new URLSearchParams({ssid,pass})});
-  if(ok){$('pw').value='';$('pw').type='password';pressed($('showPass'),false);$('wifiDetails').open=false}
+  if(ok){
+    $('pw').value='';$('pw').type='password';pressed($('showPass'),false);
+    $('showPass').setAttribute('aria-label','显示密码');$('wifiDetails').open=false;
+  }
   $('wifiSave').disabled=false;
 }

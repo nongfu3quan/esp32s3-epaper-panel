@@ -4,9 +4,10 @@
 // 两个 face：Regular 与 Bold 各一个文件，bold 由 Fnt.bold 选择。
 typedef void (*PutPixelFn)(int x, int y, int c);
 void ftSetPutPixel(PutPixelFn fn);
-void ftSetSdReboot(bool (*fn)());   // SD 读坏块时由上层重挂载      // 由 .ino 在 setup 里绑定 setPx
+// 每次真正完成一次字体块读取才通报进度，失败重试不能掩盖卡死。
+void ftSetSdHooks(bool (*remount)(), void (*progress)());
 
-bool ftInit();                          // /fonts/shs-r.otf(+ shs-b.otf)，回退 ui.ttc/ttf
+bool ftInit(); // /fonts/msyh.ttc 或 /fonts/ui.ttc，粗体 /fonts/msyhbd.ttc
 int  ftTextWidth(const char* s, int px, bool bold = false);
 int  ftCapTop(int px, bool bold = false);   // 'H' 顶到基线距离，用来对齐墨迹位置
 bool ftHasGlyph(uint32_t cp);

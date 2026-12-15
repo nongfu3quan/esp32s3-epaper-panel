@@ -61,6 +61,7 @@ static FontPages* pages = nullptr;
 static File     gFile[2];
 static bool     gFileOpen[2] = {false, false};
 static bool   (*gSdReboot)() = nullptr;
+static void   (*gReadProgress)() = nullptr;
 static const char* gFontPath[2] = {nullptr, nullptr};
 
 // 统计：真正落到 SD 的 4 KB 块读次数 / FT 字形加载次数（调优和日志用）
@@ -98,16 +99,18 @@ static bool loadBlock(int fileId, uint32_t idx, PBlock** out)
     }
     if (gFileOpen[fileId] && f.seek(off)) {
       size_t size = f.size();
-      if (off >= size) return false;
-      size_t want = size - off < PC_SIZE ? size - off : PC_SIZE;
+      if (size && off >= size) return false;
+      const size_t available = size ? size - off : 0;
+      const size_t want = available < PC_SIZE ? available : PC_SIZE;
       size_t total = 0;
       while (total < want) {
         size_t got = f.read(pages->scratch + total, want - total);
         if (!got || got > want - total) break;
         total += got;
       }
-      if (total == want) {
+      if (want && total == want) {
         ++gFtSdReads;
+        if (gReadProgress) gReadProgress();
         PBlock& b = pages->blocks[pages->index.insertMiss(tag)];
         memcpy(b.data, pages->scratch, total);
         b.len = (uint32_t)total;
@@ -115,8 +118,10 @@ static bool loadBlock(int fileId, uint32_t idx, PBlock** out)
         return true;
       }
     }
+    // FAT 读失败后原文件句柄可能持续报错。只重开出错的字体，保留已缓存字形。
+    if (gFileOpen[fileId]) { f.close(); gFileOpen[fileId] = false; }
     if (attempt == 3 && gSdReboot) gSdReboot();
-    delay(3);
+    delay(12);
   }
   return false;
 }
@@ -149,7 +154,11 @@ static bool          gBold = false;
 static PutPixelFn    gPut = nullptr;
 
 void ftSetPutPixel(PutPixelFn fn) { gPut = fn; }
-void ftSetSdReboot(bool (*fn)()) { gSdReboot = fn; }
+void ftSetSdHooks(bool (*remount)(), void (*progress)())
+{
+  gSdReboot = remount;
+  gReadProgress = progress;
+}
 
 static void* memAlloc(FT_Memory, long size) { return ft_psram_alloc(size); }
 static void  memFree(FT_Memory, void* block) { ft_psram_free(block); }

@@ -2,9 +2,9 @@
 // Keep data and selection separate. Changing the active image only changes
 // two markers; it must not queue another SD scan or re-download every tile.
 const library={
-  items:[], total:0,used:0,ready:false,full:false,filter:'all',offset:0,
+  items:[], total:0,used:0,ready:false,full:false,filter:'all',offset:0,gver:null,
   loading:false,ticket:0,retry:null,version:0,queue:[],worker:false,view:null,
-  cur:'',fix:'',detail:0,largeURL:'',detailTimer:0
+  cur:'',fix:'',detail:0,largeURL:'',detailTimer:0,recent:new Set()
 };
 const QUICK=6;
 const tileObserver=typeof IntersectionObserver==='undefined'?null:
@@ -34,15 +34,20 @@ function galleryRoute() {
   tileObserver?.disconnect();
   if(!activeGallery()||ui.offline||!ui.state)return;
   if(library.ready)displayGallery();
-  if(!library.ready||ui.tab==='gallery')imgLs();
+  if(!library.ready||ui.tab==='gallery'||ui.state.gver!==library.gver)imgLs();
 }
 function galleryState(s,prev,reconnect) {
   const markers=library.cur!==(s.cur||'')||library.fix!==(s.fix||'');
   library.cur=s.cur||'';library.fix=s.fix||'';
   if($('imgv').open&&markers)detailLabels();
   if(!activeGallery())return;
-  if(reconnect||s.mode!==prev?.mode) galleryRoute();
+  if(reconnect||!prev||s.mode!==prev.mode||s.rev<prev.rev||s.up<prev.up) galleryRoute();
+  else if(s.gver!==prev.gver&&s.gver!==library.gver&&!library.loading)imgLs();
   else if(markers&&library.ready) {
+    // A different client may have uploaded a new photo. Keep the last good
+    // list on screen while requesting one that contains the visible image.
+    const missing=library.cur&&!library.items.some(it=>it.n===library.cur);
+    if(missing&&!library.loading)imgLs();
     if(ui.tab==='home'||library.filter!=='all')displayGallery();
     else {
       for(const b of $('iwall').children)markTile(b);
@@ -51,33 +56,45 @@ function galleryState(s,prev,reconnect) {
   }
   if(!document.hidden)thumbStep();
 }
-async function imgLs(attempt=0) {
+async function imgLs(attempt=0,force=false) {
   if(!activeGallery()||ui.offline||iBusy)return;
   clearTimeout(library.retry);
   const ticket=++library.ticket;
   library.loading=true;
   if(!library.ready||ui.tab==='gallery')galleryNotice('正在读取图库…');
   try {
-    let start=0,data;
+    let start=0,data,total,used,gver;
     const items=[];
+    const seen=new Set();
+    let bytes=0;
     do {
-      data=await request('/api/img?start='+start);
+      data=await request('/api/img?start='+start+(force&&!start?'&refresh=1':''));
       if(ticket!==library.ticket)return;
-      if(!data.items) {
-        galleryNotice(attempt<6?'SD 卡正忙，3 秒后自动重试…':'设备仍在忙，请稍后刷新图库');
+      // A card read may fail mid-page, or the set of files can change
+      // between requests. Never replace the visible list with partial data.
+      if(!start){total=data.n;used=data.used;gver=data.gver}
+      const valid=Array.isArray(data.items)&&data.n===total&&data.used===used&&data.gver===gver&&
+        data.items.every(it=>{
+          if(!it.n||seen.has(it.n)||!Number.isSafeInteger(it.s)||it.s<0)return false;
+          seen.add(it.n);bytes+=it.s;return true;
+        })&&(data.next?data.next>start&&data.next===seen.size&&data.next<total:
+          seen.size===total&&bytes===used);
+      if(!valid) {
+        const reason=data.items?'图库有变化':'SD 卡暂时不可用';
+        galleryNotice(attempt<6?reason+'，3 秒后自动重试…':'未能获取完整列表，请稍后刷新图库');
         if(attempt<6) library.retry=setTimeout(()=>{
-          if(ticket===library.ticket&&activeGallery())imgLs(attempt+1);
+          if(ticket===library.ticket&&activeGallery())imgLs(attempt+1,force);
         },3000);
         return;
       }
       items.push(...data.items);
-      if(!data.next||data.next<=start||ui.tab==='home')break;
+      if(!data.next)break;
       start=data.next;
     }while(true);
-    const same=library.ready&&items.length===library.items.length&&
+    const same=library.ready&&gver===library.gver&&items.length===library.items.length&&
       items.every((x,i)=>x.n===library.items[i].n&&x.s===library.items[i].s);
-    if(!same) {library.version++;library.offset=0}
-    Object.assign(library,{items,total:data.n,used:data.used,ready:true,full:!data.next});
+    if(!same||force) {library.version++;library.offset=0}
+    Object.assign(library,{items,total:data.n,used:data.used,gver,ready:true,full:!data.next});
     displayGallery();
   } catch(e) {
     if(ticket===library.ticket)galleryNotice('读取图库失败，'+e.message);
@@ -86,16 +103,16 @@ async function imgLs(attempt=0) {
 function photosForView() {
   if(ui.tab==='home') {
     const {items,offset,cur}=library;
-    const list=items.slice(offset,offset+QUICK);
-    if(!offset&&cur&&!list.some(x=>x.n===cur)) {
-      const current=items.find(x=>x.n===cur);
-      if(current){list.pop();list.unshift(current)}
-    }
-    return list;
+    // Rotate around the current photo so every file appears exactly once
+    // when paging through the strip, even across a 40-item API boundary.
+    const start=Math.max(0,items.findIndex(x=>x.n===cur));
+    return items.slice(start).concat(items.slice(0,start)).slice(offset,offset+QUICK);
   }
   const search=$('search').value.trim().toLowerCase();
-  return library.items.filter(it=>(library.filter==='all'||it.n===library[library.filter])&&
-    it.n.toLowerCase().includes(search));
+  return library.items.filter(it=>{
+    const matches=library.filter==='recent'?library.recent.has(it.n):library.filter==='all'||it.n===library[library.filter];
+    return matches&&it.n.toLowerCase().includes(search);
+  });
 }
 function markTile(b) {
   const n=b.dataset.name,cur=library.cur===n,fix=library.fix===n;
@@ -193,9 +210,10 @@ function detailLabels() {
   text('ivfix',fix?'取消固定':'固定这张');
   text('ivpush',cur?'重新上屏':'立即上屏');
   text('ivhint',(cur?'当前画面 · ':'')+(ui.state.mode?
-    (fix?'每轮都会显示这张照片。':'上屏只显示一次。固定后，每轮都会显示这张照片。'):
+    (fix?'每轮都会显示这张照片。':'立即上屏仅显示一次。固定后每轮都显示这张照片。'):
     '上屏后停留 15 秒，再返回轮播。固定仅对相框模式生效。'));
   $('ivpush').disabled=inProgress()||ui.offline||iBusy;
+  $('ivfix').disabled=ui.offline||iBusy||ui.state.pending;
 }
 function releaseDetail(){
   library.detail++;
@@ -212,19 +230,24 @@ function ivOpen(name) {
   const small=tile?.querySelector('img')?.src;
   const inShot=library.cur===name && ui.lastShot===ui.state.rev && currentShotURL;
   $('ivi').src=inShot||small||imageURL(name);
-  if(!small&&tile)enqueueThumb(tile);
   detailLabels();
   const multiple=photosForView().length>1;
   show('ivprev',multiple);show('ivnext',multiple);
   if(!$('imgv').open)$('imgv').showModal();
+  if(!small&&tile)enqueueThumb(tile);
   // Use the already downloaded thumbnail immediately. Superseded network
   // responses cannot replace a different photo or a newly opened dialog.
-  if(!inShot) library.detailTimer=setTimeout(async()=>{
+  if(!inShot) library.detailTimer=setTimeout(async function loadLarge(retry=true){
+    if(token!==library.detail||!$('imgv').open)return;
     try {
       const blob=await request(imageURL(name,true),{binary:true});
       if(token!==library.detail||!$('imgv').open)return;
       library.largeURL=URL.createObjectURL(blob);$('ivi').src=library.largeURL;
-    } catch(e){if(token===library.detail&&!small)text('ivhint','预览读取失败，请稍后重试')}
+    } catch(e){
+      if(token!==library.detail||!$('imgv').open)return;
+      if(retry)library.detailTimer=setTimeout(()=>loadLarge(false),900);
+      else text('ivhint',small?'大图暂时无法读取，正在显示缩略图。':'预览读取失败，请稍后重试');
+    }
   },220);
 }
 function ivStep(dir) {
@@ -232,15 +255,18 @@ function ivStep(dir) {
   if(list.length)ivOpen(list[(i+dir+list.length)%list.length].n);
 }
 async function fixPhoto(name) {
-  if(!name||ui.state.pending)return;
+  if(!name||!ui.state||ui.state.pending||ui.offline)return;
+  if(library.full&&library.ready&&name!==library.fix&&!library.items.some(it=>it.n===name)){
+    toast('这张照片不在图库中，请重新选择');return;
+  }
   const target=library.fix===name?'0':name;
   if(target!=='0'&&library.fix&&!await ask('更换固定照片？','之后的相框轮次将显示“'+name+'”。','更换'))return;
-  $('ivfix').disabled=true;
+  $('ivfix').disabled=$('pinCurrent').disabled=true;
   const ok=await act('/api/fix?name='+encode(target),false);
-  $('ivfix').disabled=false;
+  $('ivfix').disabled=$('pinCurrent').disabled=false;
   if(ok) {
-    $('imgv').close();
-    toast(target==='0'?'已提交取消固定':'已提交固定，下次换图生效');
+    if($('imgv').open)$('imgv').close();
+    toast(target==='0'?'已提交取消固定':'已提交固定，下次相框换图生效');
   }
 }
 async function deletePhoto() {
@@ -250,6 +276,11 @@ async function deletePhoto() {
   const ok=await act('/api/del?name='+encode(name),false);
   $('ivdel').disabled=false;
   if(ok) {
+    library.recent.delete(name);
+    if(!library.recent.size) {
+      show('recent',false);
+      if(library.filter==='recent')setFilter('all');
+    }
     $('imgv').close();toast('已删除照片');resetGallery();imgLs();
   }
 }

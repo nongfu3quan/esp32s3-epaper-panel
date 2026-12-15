@@ -255,8 +255,14 @@ static void showImageOnce(const char* once)
   gLedPaused = true;                     // 推图期间灯不动
   uint32_t t0 = millis();
   bool ok = imgPageShow(once);
-  if (!ok) { canvasClear(CW); panelShowColor(); beat(); imgFallbackPage(); }
+  if (!ok) {
+    gPhotoStep = 2;
+    canvasClear(CW); panelShowColor(); beat();
+    gPhotoStep = 0;
+    imgFallbackPage();
+  }
   uint32_t dt = millis() - t0;
+  gImgAt = millis();                     // 以最后一轮推屏完成为准，写日志不延长停留
   gLedPaused = false;
   gPageVis = PAGE_IMG;                   // 屏上就是这张图了
   if (!ok) gImgLast = "";
@@ -266,7 +272,6 @@ static void showImageOnce(const char* once)
   uint32_t ink = ok ? SCR_W * SCR_H - inkOf(gImgAll) : blackPixels();
   Serial.printf("page=image ok=%d total=%lums ink=%lu\n", (int)ok, (unsigned long)dt, (unsigned long)ink);
   sdLogPage("image", dt, ink);
-  gImgAt = millis();
   ledPulseWhite(120);
   beat();
 }
@@ -314,7 +319,7 @@ static void fullFlush(const char* why)
 // 返回 true 表示“该回 appLoop 重新分派了”（跳页 / 重画 / 切模式）。
 static bool holdImage()
 {
-  const uint32_t start = millis();
+  const uint32_t start = gImgAt;
   while (modeInfo() && !gCmd.pending() && millis() - start < IMG_HOLD) {
     delay(100);
     svcTick();
@@ -424,7 +429,7 @@ void setup()
   Serial.println("\nGDEY075Z08 standalone 800x480");
   if (!allocPlanes()) { Serial.println("FATAL: no PSRAM for framebuffer"); delay(5000); ESP.restart(); return; }
   gPlane = planeBW;
-  sdBoot();                       // HW-203 on HSPI, 12.5 MHz
+  sdBoot();                       // HW-203 on HSPI，频率见 sd75.h
   ftSetPutPixel(setPx);           // FreeType 的落点就是画布
   // CFF 解析吃栈，ftInit 单独开一个大栈任务跑完再继续（loopTask 只有 8 KB）
   if (xTaskCreatePinnedToCore(ftBootTask, "ftinit", 40960, nullptr, 1, nullptr, 1) != pdPASS) {
@@ -469,6 +474,12 @@ void setup()
   // 相框不需要时间和网络，离线也能启动，联网后 SNTP 自动对时。
   if (modeFrame()) configTzTime("CST-8", "ntp.aliyun.com", "cn.pool.ntp.org");
   else clockSync();
+  // 在无线电运行、尚未启动网页服务和渲染任务时复验卡速。
+  // 卡上如果有日志和字体句柄，由 imgRemount 统一关闭后再重新挂载。
+  if (sdOk && !sdProbe(sdKHz)) {
+    sdModeIndex = (sdModeIndex + 1) % (sizeof(sdModes) / sizeof(sdModes[0]));
+    imgRemount();
+  }
   sdBootLog();                    // dated boot record, needs the RTC
   if (modeInfo() && wxCacheGet(wx)) Serial.println("wx: boot cache loaded");   // 断网也能先出天气页
   ledStatus();                    // 联网正常：色轮循环
@@ -540,6 +551,9 @@ static void appLoop()
   quoteCacheFlush();                     // 金句缓存等画完再落盘，免得写卡打断字形读
   uint32_t t0 = millis();
   panelShowBW();
+  // 在对外发布新画面前就启动计时。写日志和预热字形时画面已经可见，
+  // 控制台与调度器必须共用这个时刻，不能短暂沿用上一页的计时。
+  gInfoAt = millis();
   gPageVis = page;
   tPush = millis() - t0;
   webShotPublish(false);
@@ -580,8 +594,7 @@ static void appLoop()
 // 返回 true = 网页跳页了（下一页由 appLoop 按 gCmd 分派）。
 static bool stayInfoPage(Env& e)
 {
-  const uint32_t tStay = millis();
-  gInfoAt = tStay;
+  const uint32_t tStay = gInfoAt;
   bool preDone = false;
   for (;;) {
     svcTick();
@@ -604,7 +617,7 @@ static bool stayInfoPage(Env& e)
 
 static void ftBootTask(void*)
 {
-  ftSetSdReboot(imgRemount);
+  ftSetSdHooks(imgRemount, beat);
   ftInit();
   ftBootDone = true;
   vTaskDelete(nullptr);

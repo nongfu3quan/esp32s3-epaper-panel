@@ -11,7 +11,7 @@ try {
         throw 'ArduinoJson 7 headers missing. Specify their src directory with -ArduinoJson.'
     }
     New-Item -ItemType Directory -Force -Path '.test' | Out-Null
-    & g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -finput-charset=UTF-8 "-I$ArduinoJson" -IGDEY075Z08_Standalone tests/core.cpp -o .test/core.exe
+    & g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -finput-charset=UTF-8 "-I$ArduinoJson" -Itests/fake -IGDEY075Z08_Standalone tests/core.cpp -o .test/core.exe
     if ($LASTEXITCODE -ne 0) { throw 'Host compilation failed.' }
     & ./.test/core.exe
     if ($LASTEXITCODE -ne 0) { throw 'Firmware tests failed.' }
@@ -34,5 +34,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Scheduler tests failed.' }
     & node tests/console.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Console tests failed.' }
+    & node tests/check-sd.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Read-only SD check tests failed.' }
 }
 finally { Pop-Location }

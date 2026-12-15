@@ -13,6 +13,127 @@
 #include "levels75.h"
 #include "lru75.h"
 #include "replace75.h"
+#include "sdlist75.h"
+
+static void readSpanTests() {
+  std::array<uint8_t,12800> buf{};
+  const uint32_t start = 1078;
+  unsigned calls = 0;
+  auto read = [&](uint32_t off, uint8_t* dst, uint32_t len, unsigned retry) {
+    ++calls;
+    assert(len <= 4096 && dst == buf.data() + off - start);
+    if (off == start + 4096 && retry < 2) {
+      memset(dst, 0xFF, len / 2);
+      return false;
+    }
+    memset(dst, 1, len);
+    return true;
+  };
+  auto never = [] { return false; };
+  assert(bmpReadSpan(start,buf.data(),buf.size(),read,never));
+  assert(calls==6 && std::all_of(buf.begin(),buf.end(),[](auto v){return v==1;}));
+  calls=0;
+  assert(!bmpReadSpan(start,buf.data(),buf.size(),read,[&]{return calls>=2;}));
+  assert(calls==2);
+  calls=0;
+  auto fail=[&](auto offset,auto,auto,unsigned t) {
+    assert(offset==start && calls==t);
+    ++calls;
+    return false;
+  };
+  assert(!bmpReadSpan(start,buf.data(),buf.size(),fail,never));
+  assert(calls==3);
+  std::cout<<"PASS: bounded image reads, partial overwrite, retries, deadline and tail\n";
+}
+
+static void directoryTests() {
+  uint64_t total=0,used=0;
+  assert(sdReadSpace(total,used) && total==32768000000ULL && used==327680000);
+  testFat::capacity=FR_DISK_ERR;
+  assert(!sdReadSpace(total,used));
+  testFat::capacity=FR_OK;
+  testFat::freeCount=1000001;
+  assert(!sdReadSpace(total,used) && total==32768000000ULL && used==327680000);
+  testFat::freeCount=0;
+  assert(sdReadSpace(total,used) && total==used);
+  testFat::freeCount=1000000;
+  assert(sdReadSpace(total,used) && !used);
+  std::cout<<"PASS: 64-bit SD capacity, invalid and failed snapshots, full and empty card\n";
+  testFat::entries={{"a.bmp",385078,0},{"folder",1024,AM_DIR},{"b.bmp",4300000000ULL,0}};
+  std::vector<std::string> names;
+  uint64_t size=0;
+  auto scan=[&] {
+    names.clear();size=0;
+    return sdWalkDir("/img",[&](const char* name,uint64_t bytes){
+      size+=bytes;names.emplace_back(name);
+    });
+  };
+  for(int i=0;i<=3;i++) {
+    testFat::failAt=i;
+    assert(!scan()&&testFat::closes==i+1);
+  }
+  testFat::failAt=-1;
+  testFat::close=FR_DISK_ERR;assert(!scan());
+  testFat::close=FR_OK;assert(scan());
+  assert((names==std::vector<std::string>{"a.bmp","b.bmp"})&&size==4300385078ULL);
+  testFat::open=FR_NO_PATH;assert(scan()&&names.empty());
+  testFat::open=FR_DISK_ERR;assert(!scan()&&testFat::closes==6);
+  bool exists=false;
+  assert(sdFileInfo("a.bmp",exists,size)&&exists&&size==385078);
+  testFat::stat=FR_NO_FILE;assert(sdFileInfo("new.bmp",exists,size)&&!exists&&!size);
+  testFat::stat=FR_DISK_ERR;assert(!sdFileInfo("a.bmp",exists,size));
+  std::cout<<"PASS: directory completion, truncated and failed SD reads, size and existence checks\n";
+}
+
+static void galleryIndexTests() {
+  testFat::open=FR_OK;
+  testFat::stat=FR_OK;
+  testFat::entries={{"config.json",42,0},{"folder.bmp",100,AM_DIR}};
+  auto addPhoto=[](int i){
+    FILINFO photo{};
+    snprintf(photo.fname,sizeof(photo.fname),"%03d.bmp",i);
+    photo.fsize=385078;
+    testFat::entries.push_back(photo);
+  };
+  for(int i=0;i<45;++i)addPhoto(i);
+  GalleryIndex index;
+  std::vector<GalleryIndex::Entry> backing(GalleryIndex::Capacity);
+  index.entries=backing.data();
+  std::vector<std::string> page;
+  auto read=[&](int offset,uint32_t t,bool fresh=false){
+    page.clear();
+    return index.readPage("/img",offset,t,fresh,[&](const char* n,uint64_t bytes){
+      page.emplace_back(n);assert(bytes==385078);
+    });
+  };
+  assert(read(0,0xFFFFFF00)&&page.size()==40&&page.back()=="039.bmp");
+  assert(index.count==45&&index.bytes==45ULL*385078);
+  const int reads=testFat::closes;
+  testFat::failAt=4;
+  assert(read(40,100)&&page.size()==5&&page.front()=="040.bmp"&&page.back()=="044.bmp");
+  assert(read(45,101)&&page.empty()&&testFat::closes==reads);
+  assert(!read(0,102,true)&&index.count<0);
+  assert(!read(40,103)); // an interrupted refresh cannot be used for continuation
+  testFat::failAt=-1;
+  assert(read(0,104)&&index.count==45);
+  addPhoto(45);
+  assert(read(40,105)&&page.size()==5);
+  index.changed();
+  assert(index.revision.load()==1);
+  assert(read(40,106)&&page.size()==6&&index.count==46);
+  testFat::entries.pop_back();
+  assert(read(40,106+GalleryIndex::LifetimeMs)&&page.size()==5);
+  for(int i=45;i<GalleryIndex::Capacity+3;++i)addPhoto(i);
+  index.changed();
+  assert(read(GalleryIndex::Capacity,40000)&&page.size()==3);
+  assert(index.count==GalleryIndex::Capacity+3);
+  assert(read(40,40001)&&page.size()==40&&page.front()=="040.bmp");
+  index.entries=nullptr;
+  assert(read(GalleryIndex::Capacity,40002)&&page.size()==3);
+  testFat::entries.clear();
+  assert(read(0,40003)&&page.empty()&&index.count==0&&index.bytes==0);
+  std::cout<<"PASS: 40 + 5 pages, cached read, invalidation, wrap, expiry, incomplete scan and large/uncached fallback\n";
+}
 
 static void configTests() {
   for (int mask = 0; mask < 256; ++mask) {
@@ -254,7 +375,7 @@ static void imageTests() {
       ++calls;
       assert(offset+n<=file.size());memcpy(dst,file.data()+offset,n);return true;
     };
-    for(int step:{1,5}) {
+    for(int step:{1,2,5}) {
       calls=0;
       Buffer scratch(info.rowB*16),out(P/(step*step));
       uint32_t hist[256];
@@ -291,6 +412,9 @@ static void imageTests() {
 int main() {
   configTests();
   writeTests();
+  readSpanTests();
+  directoryTests();
+  galleryIndexTests();
   imageTests();
   cacheBenchmark();
 }
