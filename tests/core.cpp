@@ -392,7 +392,7 @@ static void imageTests() {
   Buffer all(P/8),old(P/8),lv(P);
   int frames=0;
   for(auto n:IMG_ROUNDS)frames+=n;
-  assert(frames==73);
+  assert(frames==85);
   for (int k=0;k<4;++k) {
     for(int i=0;i<P;i++)lv[i]=k==0?0:k==1?IMG_NLV:k==2?i%(IMG_NLV+1):levels[target[i]];
     bmpInitPlanes(lv.data(),P/8,IMG_NLV,all.data(),old.data());
