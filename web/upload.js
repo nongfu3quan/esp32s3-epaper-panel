@@ -1,7 +1,7 @@
 'use strict';
 // 上传：本机裁切、灰度、打包成 800×480 的 8 位 BMP，设备只收成品。
 // 20 档反射率表由设备下发（/api/ref）：取不到就不让传，免得预览和屏上不是一回事。
-let REF=null,SHDW=1.2,PM=0,IMGS=[],iBusy=false;
+let REF=null,SHDW=1.2,MODE=0,IMGS=[],iBusy=false;
 let cropItem=null,cropK=1,cropX=0,cropY=0,grayPreview=false;
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const pad2=n=>String(n).padStart(2,'0');
@@ -10,21 +10,20 @@ const slug=s=>s.replace(/\.[^.]+$/,'').replace(/[^A-Za-z0-9_-]/g,'').substring(0
 function refLoad() {
   request('/api/ref').then(o=>{
     if(!o?.ref||o.ref.length<2)return;
-    REF=o.ref;if(o.shadow)SHDW=o.shadow;PM=o.pm?1:0;
+    REF=o.ref;if(o.shadow)SHDW=o.shadow;MODE=o.mode!=null?+o.mode:(o.pm?1:0);
     for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev({g:it.g,...iStat(it.g)});
     renderQueue();
   }).catch(()=>{});
 }
-// 与固件 imgLoad 相同的 2%/99% 分位拉伸，再按档位中值映射到反射率
-function iLut(lo,hi) {
+// 与固件 imgLoad 相同的线性分档：L=v/255 直接比档位中值，再映射到反射率（2026-12-16 起不再做 2%/99% 拉伸）
+function iLut() {
   if(!REF)return null;
   const n=REF.length-1,cut=[],lut=new Uint8Array(256);
   for(let i=0;i<n;i++)cut.push((REF[i]+REF[i+1])/2);
   for(let v=0;v<256;v++) {
-    let L=(v-lo)/Math.max(1,hi-lo);
-    if(L<0)L=0;if(L>1)L=1;
+    let L=v/255;
     if(SHDW>1&&L<0.5)L=0.5*Math.pow(L/0.5,SHDW);
-    if(PM)L=REF[0]+(REF[n]-REF[0])*L;   // 与固件 IMG_PAPER_MATCH 同一口径
+    if(MODE===1)L=REF[0]+(REF[n]-REF[0])*L;   // 与固件 IMG_MAP_MODE==1 同一口径；模式 2 的边界在 ref 表里
     let lv=0;
     for(let i=0;i<n;i++)if(L>=cut[i])lv=i+1;
     lut[v]=Math.round(REF[lv]*255);
@@ -62,7 +61,7 @@ function iCrop(it) {
   return {g,lo:st.lo,hi:st.hi};
 }
 function iPrev(cv) {
-  const lut=iLut(cv.lo,cv.hi);
+  const lut=iLut();
   if(!lut)return '';
   const c=document.createElement('canvas');c.width=800;c.height=480;
   const x=c.getContext('2d'),im=x.createImageData(800,480),d=im.data;
@@ -184,7 +183,7 @@ function cdraw() {
     const im=x.getImageData(0,0,800,480),d=im.data;
     const g=new Uint8Array(384000);
     for(let i=0;i<g.length;i++)g[i]=(d[4*i]*30+d[4*i+1]*59+d[4*i+2]*11)/100|0;
-    const {lo,hi}=iStat(g),lut=iLut(lo,hi);
+    const lut=iLut();
     for(let i=0;i<g.length;i++)d[i*4]=d[i*4+1]=d[i*4+2]=lut[g[i]];
     x.putImageData(im,0,0);
   }

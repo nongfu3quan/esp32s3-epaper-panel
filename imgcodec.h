@@ -51,32 +51,24 @@ static inline uint8_t bmpLuma(uint8_t b, uint8_t g, uint8_t r)
   return (uint8_t)(((uint32_t)r * 30 + (uint32_t)g * 59 + (uint32_t)b * 11) / 100);
 }
 
-// 直方图 → (nlv+1) 级映射表：2% 分位当黑、99% 分位当白，双端拉伸后按 ref 的 nlv 个中点分档。
-// 表里值是 0..nlv（nlv = 纸白，不驱动），和 PC 端 photo_gray20.py 一字不差。
-// shadow > 1 时只压暗部（L<0.5 段加 gamma），中点和高光不动——PC 端同名参数同一公式。
-// IMG_PAPER_MATCH=1 时先做 L = ref[0]+(ref[nlv]-ref[0])*L 再分档（B 版），0 为旧的 A 版。
+// 灰度 → (nlv+1) 级映射表：L = v/255 直接和 ref 的 nlv 个中点比。
+// 2026-12-16 起不做 2%/99% 直方图拉伸，也不按图的内容重标：线性口径才和实测反射率表对得上。
+// hist/total 仍保留在签名里（调用方要统计直方图），分档不再看它们。
+// shadow > 1 时只压暗部（L<0.5 段加 gamma），中点和高光不动；IMG_SHADOW=1.0 时就是纯线性。
+// IMG_MAP_MODE=1 时先做 L = ref[0]+(ref[nlv]-ref[0])*L 再分档（B 版）；
+// 0 为旧的 A 版；2 直接用实拍校准表的边界（C 版）。
 static void bmpLevelLut(const uint32_t* hist, uint32_t total, const float* ref, int nlv,
                         float shadow, uint8_t* out256)
 {
-  uint8_t lo8 = 0, hi8 = 255;
-  if (total) {
-    uint32_t c2 = total * 2 / 100, c99 = total * 99 / 100, acc = 0;
-    bool gotLo = false;
-    for (int v = 0; v < 256; v++) {
-      acc += hist[v];
-      if (!gotLo && acc >= c2) { lo8 = (uint8_t)v; gotLo = true; }
-      if (acc >= c99) { hi8 = (uint8_t)v; break; }
-    }
-    if (hi8 <= lo8) { lo8 = 0; hi8 = 255; }
-  }
-  float cuts[32];
+  (void)hist;
+  (void)total;
+  if (nlv > 64) nlv = 64;
+  float cuts[64];
   for (int i = 0; i < nlv; i++) cuts[i] = (ref[i] + ref[i + 1]) * 0.5f;
   for (int v = 0; v < 256; v++) {
-    float L = ((float)v - (float)lo8) / (float)(hi8 - lo8);
-    if (L < 0) L = 0;
-    if (L > 1) L = 1;
+    float L = (float)v / 255.0f;
     if (shadow > 1.0f && L < 0.5f) L = 0.5f * powf(L / 0.5f, shadow);
-#if IMG_PAPER_MATCH          // B 版：先把 L 摊到面板可达的反射率区间，再按中点分档
+#if IMG_MAP_MODE == 1   // B 版：先把 L 摊到面板可达的反射率区间，再按中点分档
     L = ref[0] + (ref[nlv] - ref[0]) * L;
 #endif
     int lvl = 0;

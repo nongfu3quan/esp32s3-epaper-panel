@@ -1,7 +1,8 @@
-// img75.h — SD 图片页：从 /img 里随机取一张 800x480 BMP，用 20 档累积小脉冲推上屏。
+// img75.h — SD 图片页：从 /img 里随机取一张 800x480 BMP，用 38 级（37 轮）累积小脉冲推上屏。
 // 顺序和 PC 端 photo_gray20.py 一致：
-//   三色 OTP 全刷清场 ~26 s（同时清残影）→ 20 轮短脉冲叠加，第 j 轮只在"至少要 j 档深"的像素上再推一遍。
-// 每轮固定 2 帧（最后 3 轮 1 帧把黑端切细）；单次长脉冲会在档位交界留白线，累积小脉冲不会。
+//   三色 OTP 全刷清场 ~26 s（同时清残影）→ 37 轮短脉冲叠加，第 j 轮只在"至少要 j 档深"的像素上再推一遍。
+// 每轮固定 1 帧（2026-12-16 实测：1 帧/轮 x 37 轮的黑端和白端配合实测反射率表量化误差最小）；
+// 单次长脉冲会在档位交界留白线，累积小脉冲不会。
 //
 // SD 卡目录约定：/img/xxx.bmp，800x480，8 位灰度或 24 位真彩（PC 端 make_sdimg.py 负责转换）
 #pragma once
@@ -19,10 +20,10 @@
 
 #include "levels75.h"
 
-static uint8_t* gImgLv  = nullptr;   // 384000 字节：每像素的级号 0..20
+static uint8_t* gImgLv  = nullptr;   // 384000 字节：每像素的级号 0..37
 static uint8_t* gImgAll = nullptr;   // 48000 字节：最终要上墨的全部像素（new 平面，恒定）
 static uint8_t* gImgOld = nullptr;   // 48000 字节：本轮不再驱动的有墨像素
-// 网页只读进度，0 空闲，1 读图，2 清屏，3..22 对应灰阶第 1..20 轮。
+// 网页只读进度，0 空闲，1 读图，2 清屏，3..39 对应灰阶第 1..37 轮。
 static std::atomic<uint8_t> gPhotoStep{0};
 static GalleryIndex gGallery;
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
@@ -129,9 +130,13 @@ static bool imgLoad(const String& path)
 {
   uint32_t hist[256];
   if (!imgDecodeFile(path, gImgLv, 1, hist)) return false;
+  // 逐行带实测响应选档（levels75.h IMG_ROW_F）：同一档在屏顶偏黑、屏底偏白，整屏一张阈值表对不上。
   uint8_t map[256];
-  bmpLevelLut(hist, (uint32_t)IMG_W * IMG_H, IMG_REF, IMG_NLV, IMG_SHADOW, map);
-  for (size_t i = 0; i < (size_t)IMG_W * IMG_H; ++i) gImgLv[i] = map[gImgLv[i]];
+  for (int y = 0; y < IMG_H; ++y) {
+    imgRowMap(y, map);
+    uint8_t* row = gImgLv + (size_t)y * IMG_W;
+    for (int x = 0; x < IMG_W; ++x) row[x] = map[row[x]];
+  }
   return true;
 }
 
@@ -209,7 +214,7 @@ bool imgPageShow(const char* once)
   beat();
   uint32_t tClear = millis() - t0 - tLoad;
 
-  // 保持原始 20 轮波形。首轮 old=0，此后只把本轮退出的级号并入 old。
+  // 37 轮单帧累积小脉冲。首轮 old=0，此后只把本轮退出的级号并入 old。
   bmpInitPlanes(gImgLv, PLANE_BYTES, IMG_NLV, gImgAll, gImgOld);
   uint32_t tDrive0 = millis();
   for (int r = 1; r <= IMG_NLV; ++r) {

@@ -134,7 +134,7 @@ function canStart() {
   return true;
 }
 function stageLabel(s) {
-  if(s.stage>=3) return '灰阶刷新 '+(s.stage-2)+' / 20';
+  if(s.stage>=3) return '灰阶刷新 '+(s.stage-2)+' / '+(s.nlv||37);
   if(s.stage===2||s.fl) return '正在清屏';
   if(s.stage===1) return '正在读取照片';
   if(s.busy) return '正在刷新屏幕';
@@ -153,7 +153,7 @@ function drawTimer() {
   text('timeLabel',ui.offline?'暂停同步':active?'刷新进度':s.mode?(s.fix?'下次刷新':'下次换图'):photo?'返回轮播':'下次翻页');
   text('countdown',noTimer?'--:--':active?label:asClock(left));
   $('countdown').classList.toggle('working',active);
-  progress('meter',noTimer?0:active?(s.stage>=3?(s.stage-2)/20:0):1-left/total,active&&!(s.stage>=3));
+  progress('meter',noTimer?0:active?(s.stage>=3?(s.stage-2)/(s.nlv||37):0):1-left/total,active&&!(s.stage>=3));
   const refreshing=active&&(s.busy||s.fl||ui.action);
   const stale=ui.lastShot!==s.rev&&ui.lastShot>=0&&!ui.offline;
   show('shotmask',refreshing||stale);

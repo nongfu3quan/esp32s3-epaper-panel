@@ -81,7 +81,7 @@ static size_t encodePhoto(uint8_t* f)
   for (int y = 0; y < PREV_H; ++y) {
     uint8_t* row = f + BMP_HDR + size_t(PREV_H - 1 - y) * PREV_W;
     const uint8_t* src = gImgLv + size_t(y * 2) * IMG_W;
-    for (int x = 0; x < PREV_W; ++x) row[x] = bmpReflect(src[x * 2], IMG_REF, IMG_NLV);
+    for (int x = 0; x < PREV_W; ++x) row[x] = bmpReflect(src[x * 2], imgRefTable(), IMG_NLV);
   }
   return SNAP_MAX;
 }
@@ -177,6 +177,7 @@ static void handleState()
   doc["page"] = visible;
   doc["left"] = drawing ? 0U : remainingSeconds(millis(), start, hold);
   doc["stage"] = drawing ? (int)gPhotoStep.load() : 0;
+  doc["nlv"] = IMG_NLV;
   doc["live"] = gForceLive.load();
   char color[16] = "auto";
   if (gLedManual) snprintf(color, sizeof(color), "%u,%u,%u", gLedR, gLedG, gLedB);
@@ -561,8 +562,8 @@ static void handleThumb()
     return;
   }
   uint8_t lut[256];
-  bmpLevelLut(hist, IMG_W * IMG_H, IMG_REF, IMG_NLV, IMG_SHADOW, lut);
-  for (int v = 0; v < 256; ++v) lut[v] = bmpReflect(lut[v], IMG_REF, IMG_NLV);
+  bmpLevelLut(hist, IMG_W * IMG_H, imgRefTable(), IMG_NLV, IMG_SHADOW, lut);
+  for (int v = 0; v < 256; ++v) lut[v] = bmpReflect(lut[v], imgRefTable(), IMG_NLV);
   for (size_t i = 0; i < tot; ++i) g[i] = lut[g[i]];
 
   // 就地上下翻：BMP 正高度要求底行在前（g 是图上缘在前）
@@ -578,14 +579,15 @@ static void handleThumb()
   web.sendContent((const char*)gShotSend, tsz);
 }
 
-// 20 档反射率表 / 每轮帧数下发给网页：网页上传预览必须和板子用同一份，
+// 档位反射率表 / 每轮帧数下发给网页：网页上传预览必须和板子用同一份，
 // 以前 JS 里硬编码了 25 个 float，改档位就分叉
 static void handleRef()
 {
+  const float* ref = imgRefTable();
   String o = "{\"ref\":[";
   char f[16];
   for (int i = 0; i <= IMG_NLV; i++) {
-    snprintf(f, sizeof(f), i ? ",%.4f" : "%.4f", IMG_REF[i]);
+    snprintf(f, sizeof(f), i ? ",%.4f" : "%.4f", ref[i]);
     o += f;
   }
   o += "],\"rounds\":[";
@@ -596,8 +598,9 @@ static void handleRef()
   o += "],\"shadow\":";
   snprintf(f, sizeof(f), "%.2f", (double)IMG_SHADOW);
   o += f;
-  o += ",\"pm\":";
-  o += IMG_PAPER_MATCH ? "1" : "0";
+  snprintf(f, sizeof(f), ",\"mode\":%d,\"pm\":", (int)IMG_MAP_MODE);
+  o += f;
+  o += IMG_MAP_MODE == 1 ? "1" : "0";
   o += "}";
   web.send(200, "application/json", o);
 }

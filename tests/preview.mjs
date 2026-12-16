@@ -5,8 +5,10 @@ import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {page} from '../tools/pack-web.mjs';
 
-const ref=readFileSync(new URL('../GDEY075Z08_Standalone/levels75.h',import.meta.url),'utf8')
-  .match(/IMG_REF\[21\] = \{([^}]+)\}/)[1].split(',').map(parseFloat);
+const lev=readFileSync(new URL('../GDEY075Z08_Standalone/levels75.h',import.meta.url),'utf8');
+const mode=+(lev.match(/IMG_MAP_MODE (\d+)/)||[0,0])[1];
+const ref=lev.match(new RegExp((mode===2?'IMG_REF_MEAS':'IMG_REF')+'\\[\\d+\\] = \\{([^}]+)\\}'))[1]
+  .split(',').map(parseFloat);
 const base='http://127.0.0.1:18753';
 const start=Date.now();
 const list=['山间晨雾','北方的湖','黄昏','远山','日出','雨后','长风','天空','秋天','松林','海面','山谷'];
@@ -48,7 +50,7 @@ const server=createServer(async(req,res)=>{
   const ok=()=>send('text/plain; charset=utf-8','已提交');
   if(req.headers.host!==new URL(base).host)return send('text/plain','Bad host',400);
   if(path==='/')return send('text/html; charset=utf-8',gzipSync(page()),200,{'Content-Encoding':'gzip'});
-  if(path==='/api/ref')return json({ref,shadow:1.2,pm:1});
+  if(path==='/api/ref')return json({ref,shadow:1.2,mode:2,pm:0});
   if(path==='/api/state') {
     const t=Date.now(),delta=change?t-change.start:0;
     return json({...data,up:8543+Math.floor((t-start)/1000),busy:!!change,

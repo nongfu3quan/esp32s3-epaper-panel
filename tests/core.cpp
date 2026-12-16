@@ -339,7 +339,7 @@ static void imageTests() {
   for(auto c:target)++expected[c];
   uint8_t levels[256];
   bmpLevelLut(expected,P,IMG_REF,IMG_NLV,IMG_SHADOW,levels);
-  assert(std::is_sorted(levels,levels+256) && levels[0]==0 && levels[255]==20);
+  assert(std::is_sorted(levels,levels+256) && levels[0]==0 && levels[255]==IMG_NLV);
   for (int bpp : {8,24}) for (bool topDown : {true,false}) {
     int off=bpp==8?BMP_HDR:54;
     int bytes=bpp/8;
@@ -394,7 +394,7 @@ static void imageTests() {
   for(auto n:IMG_ROUNDS)frames+=n;
   assert(frames==37);
   for (int k=0;k<4;++k) {
-    for(int i=0;i<P;i++)lv[i]=k==0?0:k==1?20:k==2?i%21:levels[target[i]];
+    for(int i=0;i<P;i++)lv[i]=k==0?0:k==1?IMG_NLV:k==2?i%(IMG_NLV+1):levels[target[i]];
     bmpInitPlanes(lv.data(),P/8,IMG_NLV,all.data(),old.data());
     for(int r=1;r<=IMG_NLV;r++){
       if(r>1)bmpDropLevel(lv.data(),P/8,IMG_NLV-r+1,old.data());
@@ -406,7 +406,7 @@ static void imageTests() {
       }
     }
   }
-  std::cout << "PASS: 4 full-size images x 20 passes, both bit planes checked per pixel (37 pulse frames)\n";
+  std::cout << "PASS: 4 full-size images x "<<IMG_NLV<<" passes, both bit planes checked per pixel ("<<frames<<" pulse frames)\n";
 }
 
 int main() {
