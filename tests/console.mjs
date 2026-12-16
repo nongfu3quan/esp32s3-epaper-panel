@@ -180,7 +180,7 @@ console.log('PASS: '+referenced.size+' 个脚本引用元素全部存在，'+dec
 // ---- 运行环境 ----
 const state={ssid:'家里 "<&>',ip:'127.0.0.1',mode:1,page:7,turn:180,rssi:-45,up:600,bright:55,pm:127,
   seq:'0,6,1,2,3,4,5',rev:1,gver:0,city:'北京',pay:15,cdn:'旅行',cdd:'2028-01-01',ieve:300,cur:'a.bmp',fix:'',
-  sdu:100,sdt:200,free:100000,left:120,stage:0,nlv:37,busy:false,pending:false,fl:0,save:1,led:'auto',live:0};
+  sdu:100,sdt:200,free:100000,left:120,stage:0,nlv:73,busy:false,pending:false,fl:0,save:1,led:'auto',live:0};
 const items=Array.from({length:83},(_,i)=>({n:i===1?"风景'照片.bmp":i+'.bmp',s:385078}));
 const lev=readFileSync(new URL('levels75.h',root),'utf8');
 const mode=+(lev.match(/IMG_MAP_MODE (\d+)/)||[0,0])[1];
@@ -291,7 +291,7 @@ assert.equal(el('shotmask').hidden,false);
 assert.equal(el('nextPhoto').disabled,true);
 assert.equal(el('countdown').textContent,'正在清屏');
 state.stage=14;await ctx.poll();
-assert.equal(el('countdown').textContent,'灰阶刷新 12 / 37');
+assert.equal(el('countdown').textContent,'灰阶刷新 12 / 73');
 state.busy=false;state.stage=0;await ctx.poll();
 assert.equal(el('nextPhoto').disabled,false);
 assert.equal(el('shotmask').hidden,true);
@@ -446,7 +446,7 @@ el('nextPhoto').click();el('nextPhoto').click();await flush();
 assert.equal(nextCount(),beforeNext+1,'连续点击不能重复发送换图命令');
 await ctx.poll();assert.equal(el('nextPhoto').disabled,true);
 state.busy=true;state.stage=3;await ctx.poll();
-assert.equal(el('countdown').textContent,'灰阶刷新 1 / 37');
+assert.equal(el('countdown').textContent,'灰阶刷新 1 / 73');
 state.busy=false;state.stage=0;state.rev++;state.cur=items[2].n;
 await ctx.poll();await flush();await flush();
 assert.equal(el('nextPhoto').disabled,false);
@@ -498,7 +498,7 @@ await ctx.putItem(other,0,taken);
 assert.equal(other.target,'01_img_5.bmp');
 assert.deepEqual(requests.slice(-2).map(r=>r.opts.headers['X-Name']),['01_img_4.bmp','01_img_5.bmp']);
 assert(requests.slice(-2).every(r=>r.opts.headers['X-Create-Only']==='1'));
-console.log('PASS: 浏览器 BMP 尺寸/行序、线性分档、38 档映射单调');
+console.log('PASS: 浏览器 BMP 尺寸/行序、线性分档、74 档映射单调');
 console.log('ALL PASS: 控制台交互测试');
 
 

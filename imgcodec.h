@@ -62,8 +62,8 @@ static void bmpLevelLut(const uint32_t* hist, uint32_t total, const float* ref, 
 {
   (void)hist;
   (void)total;
-  if (nlv > 64) nlv = 64;
-  float cuts[64];
+  if (nlv > 96) nlv = 96;      // 73 档（74 级）方案：上限从 64 放宽
+  float cuts[96];
   for (int i = 0; i < nlv; i++) cuts[i] = (ref[i] + ref[i + 1]) * 0.5f;
   for (int v = 0; v < 256; v++) {
     float L = (float)v / 255.0f;
