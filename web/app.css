@@ -113,7 +113,7 @@ dd{text-align:right;font-weight:500;font-variant-numeric:tabular-nums;overflow-w
 .quick .controls .link{margin-left:15px}
 .quick .icon{width:32px;min-width:32px;min-height:32px;border:1px solid var(--border);border-radius:9px;margin-right:5px}
 .quick .icon svg{width:15px}
-#pgs{display:grid;grid-template-columns:repeat(7,1fr);gap:12px;margin-top:14px}
+#pgs{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-top:14px}
 #pgs button{min-width:0;padding-inline:2px}
 #pgs .on,.presets [aria-pressed=true],.filters [aria-pressed=true]{border-color:#f5c8b9;color:var(--accent);background:var(--tint)}
 .wall{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:20px 16px}
@@ -301,7 +301,7 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
  .stats dd{margin:0}
  .clock{min-height:40px;font-size:36px;margin:0 0 10px}
  .wall,#strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 11px}
- #pgs{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+ #pgs{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
  #strip{margin-top:12px}
  .quick .controls .link{margin-left:4px}
  .quick .icon{width:34px;min-width:34px;min-height:34px}

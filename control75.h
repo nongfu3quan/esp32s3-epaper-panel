@@ -14,7 +14,7 @@
 // 显示模式：两个模式互斥，所以只需要一个字段。
 // （以前是 infoOn / imgOn 两个 bool 描述同一件事，还要 cfgPageModeFix() 兜底归一，
 //   网页 /api/state 里还得同时发 cast 和 info 两个反相字段。）
-static const uint8_t MODE_INFO  = 0;      // 信息轮播：天气…黄历七页
+static const uint8_t MODE_INFO  = 0;      // 信息轮播：天气、日历黄历、行情、倒计时、金句、热点
 static const uint8_t MODE_FRAME = 1;      // 电子相框：SD /img 一张图定格
 
 struct Cfg {
@@ -26,9 +26,9 @@ struct Cfg {
   uint16_t turn = 180;              // 信息轮播：每页停几秒
   uint8_t  mode = MODE_INFO;        // 显示模式（唯一真相）
   uint32_t imgEvery = 600;          // 相框换图间隔（秒）
-  uint8_t  pageMask = 0x7F;         // 信息轮播参与页，bit0..bit6 = 页 0..6（6 = 黄历）
+  uint8_t  pageMask = 0x3F;         // 6 个信息页，读取时兼容旧黄历位
   uint8_t  pSeq[8] = {0,1,2,3,4,5,6,7};  // 轮播顺序：只取其中启用的页，长度 = pSeqN
-  uint8_t  pSeqN = 7;
+  uint8_t  pSeqN = 6;
   char  apihz_id[16]  = APIHZ_ID;   // apihz.cn 用户 ID / KEY，空 = 不联网取句
   char  apihz_key[40] = APIHZ_KEY;
   uint8_t payday = 15;              // 每月发薪日（1..28，遇周末提前到周五）
@@ -37,28 +37,32 @@ struct Cfg {
   char  imgFix[64]  = "";           // 「固定这张」：落盘，重启还在（空 = 每轮随机）
 };
 
-static const uint8_t CFG_PAGES = 7;     // 0..6 是信息页（6 = 黄历），7 是相框图片页
+// The wire format still accepts IDs 0..6. ID 7 stays reserved for the photo frame.
+static const uint8_t CFG_PAGES = 7;
+static const uint8_t PAGE_CALENDAR = 1;
+static const uint8_t LEGACY_ALMANAC = 6;
 
-// 把 pSeq 收拾干净：只留启用的页、去重，缺的按自然顺序补到末尾。
-// 网页上改勾选 / 拖顺序、老配置文件升级，最后都过这一道。
+// Filter disabled IDs before merging the two old slots. Keep the first enabled
+// occurrence in display order, then append missing pages once in numeric order.
 static inline void cfgSeqFix(Cfg& cfg)
 {
-  uint8_t out[8]; int n = 0;
-  for (int i = 0; i < cfg.pSeqN && i < 8; i++) {
+  const uint8_t raw = cfg.pageMask & 0x7F;
+  uint8_t mask = raw & 0x3F;
+  if (raw & (1U << LEGACY_ALMANAC)) mask |= 1U << PAGE_CALENDAR;
+  uint8_t out[6], n = 0, seen = 0;
+  for (int i = 0; i < cfg.pSeqN && i < 8; ++i) {
     uint8_t v = cfg.pSeq[i];
-    if (v >= CFG_PAGES || !((cfg.pageMask >> v) & 1)) continue;
-    bool dup = false;
-    for (int k = 0; k < n; k++) if (out[k] == v) dup = true;
-    if (!dup) out[n++] = v;
+    if (v >= CFG_PAGES || !(raw & (1U << v))) continue;
+    if (v == LEGACY_ALMANAC) v = PAGE_CALENDAR;
+    if (seen & (1U << v)) continue;
+    out[n++] = v;
+    seen |= 1U << v;
   }
-  for (uint8_t v = 0; v < CFG_PAGES && n < 8; v++) {
-    if (!((cfg.pageMask >> v) & 1)) continue;
-    bool dup = false;
-    for (int k = 0; k < n; k++) if (out[k] == v) dup = true;
-    if (!dup) out[n++] = v;
-  }
-  for (int i = 0; i < n; i++) cfg.pSeq[i] = out[i];
-  cfg.pSeqN = (uint8_t)n;
+  for (uint8_t v = 0; v < 6; ++v)
+    if ((mask & ~seen) & (1U << v)) out[n++] = v;
+  memcpy(cfg.pSeq, out, n);
+  cfg.pSeqN = n;
+  cfg.pageMask = mask;
 }
 
 static inline uint32_t frameInterval(int64_t seconds)
@@ -155,7 +159,7 @@ struct CmdQ {
   bool modeFlush = false;
   char once[sizeof(Cfg::imgFix)] = ""; // "" 跟随固定设置，"0" 临时随机
   void askJump(int n, const char* image = "") {
-    jump = n;
+    jump = n == LEGACY_ALMANAC + 1 ? PAGE_CALENDAR + 1 : n;
     snprintf(once, sizeof(once), "%s", image);
   }
   void askRedraw() { redraw = true; }

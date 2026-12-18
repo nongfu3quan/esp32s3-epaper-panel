@@ -1,5 +1,5 @@
-// GDEY075Z08 7.5" tri-colour panel, ESP32-S3. Seven information pages
-// with prefetch and a separate 20-pass grayscale photo frame.
+// GDEY075Z08 7.5" tri-colour panel, ESP32-S3. Six information pages
+// with prefetch and a separate grayscale photo frame.
 #include <atomic>
 #include <WiFi.h>
 #include <time.h>
@@ -18,7 +18,6 @@
 #include "led75.h"
 
 static const int PAGE_COUNT = 8;
-static const int PAGE_ALM = 6;          // 黄历页（接口盒子当日万年历）
 static const int PAGE_IMG = 7;          // 最后一页 = SD 图片页（20 档灰）
 static const uint32_t WEATHER_TTL = 600000;
 static const char* PAGE_NAMES[PAGE_COUNT] = {"weather", "calendar", "market", "countdown", "daily", "global", "almanac", "image"};
@@ -203,12 +202,11 @@ static void drawPage(Env& e)
 {
   switch (page) {
     case 0: pageWeather(e); break;
-    case 1: pageCalendar(e); break;
+    case PAGE_CALENDAR: pageCalendar(e); break;
     case 2: pageMarket(e); break;
     case 3: pageCountdown(e); break;
     case 4: pageDaily(e); break;
     case 5: pageGlobal(e); break;
-    case PAGE_ALM: pageAlmanac(e); break;
     case PAGE_IMG: break;          // 图片页自己推屏（清场+20 遍），不走这块平面
   }
 }
@@ -399,7 +397,7 @@ static void enterPage(Env& e)
     }
     e.wx = &wx;
   }
-  if (page == PAGE_ALM) {
+  if (page == PAGE_CALENDAR) {
     // 当天先看 SD 缓存（/alm.txt），没有才打接口盒子；一天只联一次
     almEnsure(alm, e.now);
   }

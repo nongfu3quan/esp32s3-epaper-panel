@@ -144,13 +144,15 @@ static void configTests() {
     unsigned seen = 0;
     int page = firstEnabled(c);
     for (int i = 0; i < c.pSeqN; ++i) {
-      assert(page == c.pSeq[i] && page >= 0 && page < 7 && !(seen & (1 << page)));
+      assert(page == c.pSeq[i] && page >= 0 && page < 6 && !(seen & (1 << page)));
       seen |= 1 << page;
       bool wrap = false;
       page = nextEnabled(c, page, &wrap);
       assert(wrap == (i + 1 == c.pSeqN && c.pSeqN > 1));
     }
-    assert(page == firstEnabled(c) && seen == unsigned((mask & 127) ? mask & 127 : 127));
+    unsigned normalized = (mask & 63) | ((mask & 64) ? 2 : 0);
+    assert(page == firstEnabled(c) && seen == (normalized ? normalized : 63));
+    assert(c.pageMask == seen);
     assert(nextEnabled(c, 7, nullptr) == firstEnabled(c));
   }
   for (uint32_t seconds : {30U, 600U, 65535U, 65536U, 86400U}) {
@@ -185,14 +187,27 @@ static void configTests() {
     assert(parsed.imgEvery == seconds && parsed.mode == MODE_FRAME);
     assert(!strcmp(c.ssid, parsed.ssid) && !strcmp(c.imgFix, parsed.imgFix));
     assert(!strcmp(c.cdName, parsed.cdName) && !strcmp(c.cdDate, parsed.cdDate));
-    assert(parsed.pSeqN == 3 && !memcmp(parsed.pSeq, c.pSeq, 3));
+    assert(parsed.pSeqN == 2 && parsed.pSeq[0] == 4 && parsed.pSeq[1] == 1);
+    assert(parsed.pageMask == 0x12);
   }
   Cfg c;
   JsonDocument old;
   assert(!deserializeJson(old, R"({"img_on":1,"page_mask":5,"img_every":-1,"payday":100,"cd_date":"2026-02-29","img_fix":"../a.bmp"})"));
   configDecode(old, c);
-  assert(c.pageMask == 69 && c.mode == MODE_FRAME && c.imgEvery == 30 && c.payday == 28);
+  assert(c.pageMask == 7 && c.mode == MODE_FRAME && c.imgEvery == 30 && c.payday == 28);
   assert(!*c.cdDate && !*c.imgFix);
+  JsonDocument legacy;
+  assert(!deserializeJson(legacy, R"({"pmask_v2":1,"page_mask":117,"p_seq":"0,6,2,4,5"})"));
+  Cfg migrated;
+  configDecode(legacy, migrated);
+  const uint8_t order[] = {0,1,2,4,5};
+  assert(migrated.pageMask==55 && migrated.pSeqN==5 && !memcmp(migrated.pSeq,order,5));
+  migrated.pageMask=0x4b;
+  cfgSetSequence(migrated, "3,6,0,1");
+  assert(migrated.pSeqN==3 && migrated.pSeq[0]==3 && migrated.pSeq[1]==1 && migrated.pSeq[2]==0);
+  CmdQ cmd;
+  cmd.askJump(7); assert(cmd.jump==2);
+  cmd.askJump(8); assert(cmd.jump==8);
   assert(frameInterval(200000) == 86400);
   assert(validCountdown("2024-02-29") && validCountdown("") && validCountdown("2100-02-28"));
   for (const char* bad : {"2026-02-29","2100-02-29","2026-1-15","2026-04-31","2026-13-01","2026-01-0x"})
@@ -392,7 +407,7 @@ static void imageTests() {
   Buffer all(P/8),old(P/8),lv(P);
   int frames=0;
   for(auto n:IMG_ROUNDS)frames+=n;
-  assert(frames==85);
+  assert(IMG_NLV==85 && frames==85);
   for (int k=0;k<4;++k) {
     for(int i=0;i<P;i++)lv[i]=k==0?0:k==1?IMG_NLV:k==2?i%(IMG_NLV+1):levels[target[i]];
     bmpInitPlanes(lv.data(),P/8,IMG_NLV,all.data(),old.data());

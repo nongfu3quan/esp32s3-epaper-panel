@@ -13,7 +13,8 @@ const pressed = (button,yes) => button.setAttribute('aria-pressed',String(!!yes)
 const encode = encodeURIComponent;
 const pad = n => String(n).padStart(2,'0');
 const bytes = n => new TextEncoder().encode(n).length;
-const PAGES = ['天气','日历','行情','倒计时','金句','热点','黄历'];
+const PAGES = ['天气','日历·黄历','行情','倒计时','金句','热点'];
+const ALL_PAGES=(1<<PAGES.length)-1;
 const MODES = ['信息轮播','电子相框'];
 const ui = {
   state:null, tab:'home', synced:0, requested:0, offline:true, failures:0, polling:false,
@@ -315,7 +316,7 @@ function render(s) {
 
 // Local drafts survive status polls, queued writes, and failed SD saves.
 const fields={city:['city'],cd:['pay','cdn','cdd'],order:['turn']};
-let order=[],mask=127;
+let order=[],mask=ALL_PAGES;
 function fieldStamp(group) {
   return JSON.stringify([fields[group].map(id=>$(id).value),group==='order'?order:null]);
 }
@@ -351,7 +352,7 @@ function syncForms(s) {
     if(ui.dirty[group]||ui.saving[group])continue;
     for(const id of ids)if(document.activeElement!==$(id))$(id).value=values[id];
     if(group==='order'&&(mask!==s.pm||order.join(',')!==s.seq)) {
-      mask=s.pm||127;
+      mask=s.pm||ALL_PAGES;
       order=(s.seq||'').split(',').filter(Boolean).map(Number);
       picksDraw();
     }
@@ -364,7 +365,7 @@ function picksDraw() {
   order=Array.from(new Set(order.concat(active))).filter(i=>active.includes(i));
   const box=$('picks');
   box.replaceChildren();
-  text('pageCount',order.length+' / 7');
+  text('pageCount',order.length+' / '+PAGES.length);
   for(const id of order.concat(ids.filter(i=>!active.includes(i)))) {
     const pos=order.indexOf(id),name=PAGES[id];
     const row=element('div',pos<0?'pick off':'pick');
@@ -453,7 +454,7 @@ async function setIev() {
 
 const COLORS=[['auto','自动'],['255,0,0','红色'],['0,255,0','绿色'],['0,0,255','蓝色'],['255,120,0','橙色'],['150,0,255','紫色'],['255,255,255','白色']];
 function buildControls() {
-  for(const id of [0,6,1,2,3,4,5]) {
+  for(const id of PAGES.keys()) {
     const b=button(PAGES[id],'btn slow',()=>runScreen('/api/page?n='+(id+1),'正在显示'+PAGES[id]));
     b.dataset.n=id;
     $('pgs').append(b);

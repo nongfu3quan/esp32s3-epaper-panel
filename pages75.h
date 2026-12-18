@@ -1,4 +1,4 @@
-// Seven pages laid out with the exact geometry of the PC carousel scripts, so the
+// Information pages laid out with the exact geometry of the PC carousel scripts, so the
 // standalone board looks like the serial build it replaces.
 #pragma once
 #include "gfx75.h"
@@ -14,7 +14,7 @@ struct Env {
   const char* newsSrc;
   String quote;
   String quoteSrc;         // 关键词版接口给的出处，空则不画
-  AlmData* alm = nullptr;  // 黄历页数据（第 7 页）
+  AlmData* alm = nullptr;  // 日历右栏和宜忌
 };
 
 
@@ -241,42 +241,81 @@ static bool festKeep(const char* s)
   return false;
 }
 
-void pageCalendar(const Env& e)
+// Physical panel coordinates for the four compact page bodies. Do not change
+// gDy: the shared header and the other renderers still use the legacy origin.
+static void fitEllipsis(const char* in, char* out, size_t n, int maxW, const Fnt& f);
+
+enum BodyAlign { BodyLeft, BodyCenter, BodyRight };
+static void bodyText(int x, int cy, const char* text, Fnt font, int maxW,
+                     BodyAlign align = BodyLeft, int color = CB)
 {
-  canvasClear(CW);
-  drawHeader(e.now);
+  if (!text || !*text) return;
+  int l, t, r, b;
+  strInk(text, font, 0, 0, &l, &t, &r, &b);
+  char shortened[100];
+  if (r - l > maxW) {
+    // Keep narrow columns and timestamps clear even for long UTF-8 titles.
+    int px = (int)font.px * maxW / (r - l);
+    font.px = (uint8_t)(px < 14 ? 14 : px);
+    strInk(text, font, 0, 0, &l, &t, &r, &b);
+    if (r - l > maxW) {
+      fitEllipsis(text, shortened, sizeof(shortened), maxW - 3, font);
+      text = shortened;
+      strInk(text, font, 0, 0, &l, &t, &r, &b);
+    }
+  }
+  if (r <= l || b <= t || r - l > maxW) return;
+  const int anchor = align == BodyCenter ? (l + r) / 2 : align == BodyRight ? r : l;
+  drawText(x - anchor, cy - (t + b) / 2 - gDy, text, font, color);
+}
 
-  int y = e.now.tm_year + 1900, m = e.now.tm_mon + 1;
-  const float X0 = 16, X1 = 784, cw = (X1 - X0) / 7.0f;
-  static const char* wkd[7] = {"一", "二", "三", "四", "五", "六", "日"};
-  for (int i = 0; i < 7; i++)
-    drawText((int)(X0 + cw * (i + 0.5f)), 69, wkd[i], F20, CB, 1);   // 墨迹 56..73，50 / 78 之间上 6 下 5
-  hLine(X0, X1, 94, CB, 1);
+static void bodyBox(int x, int y, int w, int h, int radius, int color)
+{
+  for (int j = 0; j < h; ++j) {
+    const int edge = j < h / 2 ? j : h - 1 - j;
+    int inset = 0;
+    if (edge < radius) {
+      const float dy = radius - edge - 0.5f;
+      inset = (int)lroundf(radius - sqrtf(radius * radius - dy * dy));
+    }
+    hLine(x + inset, x + w - 1 - inset, y + j - gDy, color);
+  }
+}
 
-  int firstW = weekdayOf(y, m, 1);           // Sunday = 0 -> shift to Monday-first
-  firstW = (firstW + 6) % 7;                  // Monday = 0
-  int dim = daysInMonth(y, m);
-  // 行高按当月周数自适应：日期区 98..436，六周的月份自动压扁
-  int rows = (firstW + dim + 6) / 7;
-  const int TOP = 98, BOT = 448;
-  int ROWH = (BOT - TOP) / rows;
-  for (int day = 1; day <= dim; day++) {
-    int idx = firstW + day - 1;
-    int r = idx / 7, c = idx % 7;
-    int cx = (int)(X0 + cw * (c + 0.5f));
-    int y0 = TOP + r * ROWH;
-    int oy = y0 + (ROWH - 55) / 2;
-    bool today = (day == e.now.tm_mday);
-    char nb[12];
-    snprintf(nb, sizeof(nb), "%d", day);
-    int tw = textWidth(nb, F30B);
-    int nx = cx - tw / 2;
-    if (today) fillRect(nx - 14, oy - 4, tw + 28, 64, CB);   // 左右各多留 2 px，"廿三" 不贴块边
-    drawText(nx, oy, nb, F30B, today ? CW : CB);
+static void bodyDashes(int x, int end, int y, int step)
+{
+  for (; x < end; x += step) hLine(x, x + 1, y - gDy, CB);
+}
+
+// The calendar stays usable without a network connection. All geometry here
+// uses physical screen coordinates, including on a prefetched plane.
+static void monthGrid(const struct tm& t)
+{
+  const int y = t.tm_year + 1900, m = t.tm_mon + 1;
+  for (int col = 0; col < 7; ++col) {
+    int x = 49 + col * 66;
+    if (col >= 5) bodyBox(x - 22, 62, 44, 24, 12, CB);
+    bodyText(x, 74, WEEK_CN7[(col + 1) % 7], {18, 1, 0}, 40, BodyCenter, col >= 5 ? CW : CB);
+  }
+  hLine(17, 477, 95 - gDy, CB);
+  const int first = (weekdayOf(y, m, 1) + 6) % 7;
+  const int days = daysInMonth(y, m), rows = (first + days + 6) / 7;
+  const bool small = rows == 6;
+  for (int day = 1; day <= days; ++day) {
+    const int k = first + day - 1, row = k / 7;
+    const int x = 49 + 66 * (k % 7);
+    const int top = 98 + row * 249 / rows, end = 98 + (row + 1) * 249 / rows;
+    const int cy = (top + end) / 2;
+    const bool today = day == t.tm_mday;
+    const int color = today ? CW : CB;
+    if (today) bodyBox(x - 28, top + 1, 57, end - top - 2, 8, CB);
+    char num[12];
+    snprintf(num, sizeof(num), "%d", day);
+    bodyText(x, cy - (small ? 8 : 10), num, {uint8_t(small ? 22 : 27), 1, 0}, 49, BodyCenter, color);
 
     LunarDay L;
     char lab[48] = "";
-    bool hi = false;                             // 节日 / 节气 / 初一 print black
+    bool hi = false;
     const char* sf = solarFestName(y, m, day);
     if (sf && festKeep(sf)) {
       snprintf(lab, sizeof(lab), "%s", sf);
@@ -290,125 +329,135 @@ void pageCalendar(const Env& e)
       else if (L.ld == 1) { snprintf(lab, sizeof(lab), "%s%s", L.leap ? "闰" : "", MONTH_CN[L.lm - 1]); hi = true; }
       else lunarDayCn(L.ld, lab, sizeof(lab));
     }
-    if (lab[0]) {
-      const Fnt& lf = today ? F22B : (hi ? F22B : F16G);
-      int lw = textWidth(lab, lf);
-      drawText(cx - lw / 2, oy + 40, lab, lf, today ? CW : (hi ? CB : CG));
+    bodyText(x, cy + (small ? 10 : 13), lab, {uint8_t(small ? 14 : 16), uint8_t(hi || today), 0},
+             today ? 49 : 58, BodyCenter, color);
+  }
+}
+
+// Measure and render with the same advances, wrapping only between activities.
+// A zero pitch is the measuring pass. Reserve a final ellipsis on very long lists.
+static int almItems(const char* list, Fnt font, int y = 0, int pitch = 0, int limit = 0)
+{
+  char words[200];
+  copyUtf8(words, sizeof(words), list[0] ? list : "—");
+  const int gap = font.px == 20 ? 16 : font.px / 2;
+  int x = 80, row = 0;
+  char* save = nullptr;
+  for (char* word = strtok_r(words, " ", &save); word; word = strtok_r(nullptr, " ", &save)) {
+    int w = textWidth(word, font);
+    if (x > 80 && x + w > 784) { ++row; x = 80; }
+    if (pitch) {
+      if (row >= limit) break;
+      const int cy = y + row * pitch;
+      if (row + 1 == limit && save && *save && x + w + gap + font.px > 784) {
+        bodyText(x, cy, "…", font, 784 - x);
+        break;
+      }
+      bodyText(x, cy, word, font, 784 - x);
     }
+    x += w + gap;
   }
-
-  // 黄历（宜/忌）已撤掉，回到做黄历之前的版式：日期区到 448，下方留白
+  return row + 1;
 }
 
-// ---------------------------------------------------------------- almanac（第 7 页）
-// 左栏农历大日 + 干支节气；右栏三行六格 + 彭祖百忌；下半 宜 / 忌 两栏；页脚吉神 / 凶煞。
-// 与其它页同一套几何：drawHeader 页眉、16/20/22/30 字号、16..784 边界、1 px 细线。
-static int almWrap(const char* items, const Fnt& f, int maxW, char out[4][120], int maxLines)
+static void almAdvice(const AlmData& a)
 {
-  char buf[220];
-  copyUtf8(buf, sizeof(buf), items);
-  int n = 0;
-  out[0][0] = 0;
-  char* p = buf;
-  while (*p) {
-    char* sp = strchr(p, ' ');
-    size_t len = sp ? (size_t)(sp - p) : strlen(p);
-    char w[40] = "";
-    size_t cl = len < sizeof(w) - 1 ? len : sizeof(w) - 1;
-    memcpy(w, p, cl); w[cl] = 0;
-    char trial[160];
-    if (out[n][0]) snprintf(trial, sizeof(trial), "%s %s", out[n], w);
-    else           snprintf(trial, sizeof(trial), "%s", w);
-    if (out[n][0] && textWidth(trial, f) > maxW) {
-      if (n + 1 >= maxLines) return -1;          // 放不下：让调用方降一档字号
-      n++;
-      copyUtf8(out[n], 120, w);
-    } else copyUtf8(out[n], 120, trial);
-    p += len;
-    if (*p == ' ') p++;
+  Fnt font = {20, 1, 0};
+  int n[2];
+  for (;;) {
+    n[0] = almItems(a.yi, font);
+    n[1] = almItems(a.ji, font);
+    if ((n[0] <= 2 && n[1] <= 2) || font.px == 16) break;
+    font.px -= 2;
   }
-  return n + 1;
+  const int pitch = font.px == 16 ? 17 : (n[0] + n[1] <= 3 ? 29 : 24);
+  for (int& lines : n) if (lines > 3) lines = 3;
+  const int size = n[0] + n[1] <= 3 ? 42 : 36;
+  const int h0 = n[0] * pitch > size ? n[0] * pitch : size;
+  const int h1 = n[1] * pitch > size ? n[1] * pitch : size;
+  const int gap = (125 - h0 - h1) / 3;
+  for (int i = 0; i < 2; ++i) {
+    const int cy = 353 + gap + (i ? h0 + gap + h1 / 2 : h0 / 2);
+    bodyBox(18, cy - size / 2, size, size, 7, CB);
+    if (i) bodyBox(20, cy - size / 2 + 2, size - 4, size - 4, 5, CW);
+    bodyText(18 + size / 2, cy, i ? "忌" : "宜", {uint8_t(size * 2 / 3), 1, 0},
+             size - 6, BodyCenter, i ? CB : CW);
+    almItems(i ? a.ji : a.yi, font, cy - (n[i] - 1) * pitch / 2, pitch, n[i]);
+  }
 }
 
-static void almBand(int x0, int x1, int y0, const char* tag, const char* items)
+static void calendarDay(const struct tm& t, const AlmData* a)
 {
-  fillRect(x0, y0, 36, 36, CB);
-  drawText(x0 + (36 - textWidth(tag, F30B)) / 2, y0 + 3, tag, F30B, CW);
-
-  char lines[4][120];
-  const Fnt* f = &F22B;
-  int n = almWrap(items, *f, x1 - (x0 + 52), lines, 3);
-  if (n < 0) { f = &F20; n = almWrap(items, *f, x1 - (x0 + 52), lines, 3); }
-  if (n < 0) { f = &F16; n = almWrap(items, *f, x1 - (x0 + 52), lines, 3); }
-  if (n < 0) n = 3;                              // 仍然放不下就画三行，多的截掉
-  for (int i = 0; i < n; i++)
-    drawText(x0 + 52, y0 + 6 + i * (f->px + 12), lines[i], *f, CB);
+  LunarDay L;
+  char day[12] = "", month[20] = "";
+  if (lunarAt(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, L)) {
+    lunarDayCn(L.ld, day, sizeof(day));
+    snprintf(month, sizeof(month), "%s%s", L.leap ? "闰" : "", MONTH_CN[L.lm - 1]);
+  } else if (a) {
+    copyUtf8(month, sizeof(month), a->nyue);
+    copyUtf8(day, sizeof(day), a->nri);
+  }
+  if (!day[0]) return;
+  bodyBox(548, 67, 34, 73, 5, CB);
+  bodyBox(550, 69, 30, 69, 3, CW);
+  const char* p = month;
+  int count = 0;
+  while (cpDecode(p)) ++count;
+  p = month;
+  for (int i = 0; i < count; ++i) {
+    const char* begin = p;
+    cpDecode(p);
+    char glyph[5] = "";
+    memcpy(glyph, begin, p - begin);
+    bodyText(565, 72 + (2 * i + 1) * 62 / (2 * count), glyph,
+             {uint8_t(count < 3 ? 21 : 17), 1, 0}, 26, BodyCenter);
+  }
+  bodyText(594, 103, day, {80, 1, 0}, 186);
 }
 
-// 超宽自动降档：九字串（冲兔（乙卯）煞东这类）在 F22B 下会顶到 784
-static void drawFit(int x, int y, const char* s, int maxW, int c)
-{
-  static const Fnt* const fs[3] = {&F22B, &F20, &F16};
-  for (int i = 0; i < 3; i++)
-    if (textWidth(s, *fs[i]) <= maxW) { drawText(x, y, s, *fs[i], c); return; }
-  drawText(x, y, s, F16, c);
-}
-
-void pageAlmanac(const Env& e)
+void pageCalendar(const Env& e)
 {
   canvasClear(CW);
   drawHeader(e.now);
-
-  if (!e.alm || !e.alm->ok) {
-    drawText(16, 116, "黄历没取到", F30B, CB);
-    drawText(16, 164, "接口盒子没回数据，下一轮翻到再试", F20, CB);
+  monthGrid(e.now);
+  vLine(495, 65 - gDy, 341 - gDy, CB);
+  hLine(16, 784, 353 - gDy, CB);
+  const AlmData* a = e.alm;
+  if (a && (!a->ok || a->y != e.now.tm_year + 1900 ||
+            a->m != e.now.tm_mon + 1 || a->d != e.now.tm_mday)) a = nullptr;
+  calendarDay(e.now, a);
+  if (!a) {
+    bodyText(648, 228, "暂无今日黄历", F22B, 256, BodyCenter);
+    bodyText(400, 415, "未取得当天的宜忌，下次显示时重试", F20, 750, BodyCenter);
     return;
   }
-  const AlmData& A = *e.alm;
-
-  // 左栏
-  drawText(16, 76,  A.nyue,  F30B, CB);
-  drawText(16, 112, A.nri,   N122B, CB);
-  drawText(18, 246, A.gz,    F22,  CB);
-  drawText(18, 270, A.jieqi, F20,  CB);
-
-  // 右栏：三行六格（标签 16 / 值 22B）
-  drawText(340, 76,  "值神", F16, CB);
-  drawFit(340, 96,  A.zhishen, 214, CB);
-  drawText(566, 76,  "冲煞", F16, CB);
-  drawFit(566, 96,  A.chong, 214, CB);
-  drawText(340, 130, "建除", F16, CB);
-  drawFit(340, 150, A.jianchu, 214, CB);
-  drawText(566, 130, "五行", F16, CB);
-  drawFit(566, 150, A.wuxing, 214, CB);
-  drawText(340, 184, "星宿", F16, CB);
-  drawFit(340, 204, A.xiu, 214, CB);
-  drawText(566, 184, "生肖", F16, CB);
-  drawFit(566, 204, A.shengxiao, 214, CB);
-
-  drawText(340, 238, "彭祖百忌", F16, CB);
-  drawFit(424, 234, A.pengzu, 356, CB);
-
-  hLine(16, 784, 300, CB, 1);
-
-  // 下半：宜 / 忌
-  almBand(16, 396, 310, "宜", A.yi);
-  almBand(412, 784, 310, "忌", A.ji);
-
-  // 页脚
-  drawText(16, 414, "吉神宜趋", F16, CB);
-  drawText(96, 415, A.jishen, F16, CB);
-  drawText(16, 432, "凶煞宜忌", F16, CB);
-  drawText(96, 433, A.xiongsha, F16, CB);
+  bodyText(648, 161, a->gz, {20, 1, 0}, 265, BodyCenter);
+  bodyText(648, 191, a->jieqi, {18, 0, 0}, 265, BodyCenter);
+  hLine(514, 782, 212 - gDy, CB);
+  char star[sizeof(a->xiu)] = "";
+  copyUtf8(star, sizeof(star), a->xiu);
+  const char* open = strstr(a->xiu, "（");
+  const char* luck = open ? open + strlen("（") : nullptr;
+  const char* close = luck ? strstr(luck, "）") : nullptr;
+  if (close && close > luck)
+    snprintf(star, sizeof(star), "%.*s·%.*s", int(open - a->xiu), a->xiu, int(close - luck), luck);
+  const char* tags[] = {"值神", "五行", "冲煞", "生肖", "建除", "星宿"};
+  const char* vals[] = {a->zhishen, a->wuxing, a->chong, a->shengxiao, a->jianchu, star};
+  for (int i = 0; i < 6; ++i) {
+    int cy = 234 + (i % 4) * 31;
+    bodyText(i < 4 ? 514 : 673, cy, tags[i], F16, 37);
+    bodyText(i < 4 ? 558 : 715, cy, vals[i], {19, 1, 0}, i < 2 ? 106 : i < 4 ? 221 : 69);
+  }
+  almAdvice(*a);
 }
 
 // ---------------------------------------------------------------- market (six tiles)
-// 3x2 表格，每格：名称 + 现价 / 分时线或 30 日 K / 最低 · 涨跌幅 · 最高。
-// 上涨整条表头反白，涨跌幅前带矢量三角（不依赖字库里有没有 ▲▼）。
+// Three columns, with a separate price line and compact change badge.
+
 static int tileY(float v, float lo, float hi, int cy0, int cy1)
 {
   if (hi <= lo) return (cy0 + cy1) / 2;
-  int y = cy1 - (int)((v - lo) / (hi - lo) * (float)(cy1 - cy0));
+  int y = cy1 - (int)lroundf((v - lo) / (hi - lo) * (float)(cy1 - cy0));
   if (y < cy0) y = cy0;
   if (y > cy1) y = cy1;
   return y;
@@ -421,7 +470,7 @@ static void tileCandles(int cx0, int cy0, int cx1, int cy1, const MktTile& t)
     if (t.kh[i] > hi) hi = t.kh[i];
     if (t.kl[i] < lo) lo = t.kl[i];
   }
-  float pad = (hi - lo) * 0.06f;
+  float pad = (hi - lo) * 0.025f;
   if (pad <= 0) pad = 1;
   hi += pad; lo -= pad;
 
@@ -436,8 +485,8 @@ static void tileCandles(int cx0, int cy0, int cx1, int cy1, const MktTile& t)
     int yc = tileY(t.kc[i], lo, hi, cy0, cy1);
     vLine(px, yh, yl, CB, 1);
     int ytop = yo < yc ? yo : yc, ybot = yo < yc ? yc : yo;
-    if (ybot - ytop <= 2) {                     // 十字星：实心短横
-      fillRect(px - bw / 2, ytop - 1, bw, 3, CB);
+    if (ybot - ytop <= 1) {                     // 十字星：实心短横
+      fillRect(px - bw / 2, ytop, bw, 2, CB);
       continue;
     }
     if (t.kc[i] >= t.ko[i]) {                   // 涨：空心
@@ -453,23 +502,37 @@ static void tileCandles(int cx0, int cy0, int cx1, int cy1, const MktTile& t)
 
 static void tileLine(int cx0, int cy0, int cx1, int cy1, const MktTile& t)
 {
-  float span = fabs(t.hi - t.prev);
-  if (fabs(t.lo - t.prev) > span) span = fabs(t.lo - t.prev);
-  if (span < t.prev * 0.002f) span = t.prev * 0.002f;
-  if (span <= 0) span = 1;
-  float art = t.prev + span * 1.06f, arb = t.prev - span * 1.06f;
-
-  hLine(cx0, cx1, tileY(t.prev, arb, art, cy0, cy1), CB, 1);      // 昨收基准
-  int n = t.n;
-  if (n < 2) return;
+  const int n = t.n;
+  if (n < 2) {
+    bodyDashes(cx0, cx1, (cy0 + cy1) / 2 + gDy, 4);
+    return;
+  }
+  // Fit the actual range, including the reference line. One-sided moves
+  // no longer reserve half the plot for an empty mirror of the data.
+  float lo = t.prev, hi = t.prev;
+  if (t.lo > 0 && t.lo < lo) lo = t.lo;
+  if (t.hi > hi) hi = t.hi;
+  for (int i = 0; i < n; ++i) {
+    if (t.pts[i] < lo) lo = t.pts[i];
+    if (t.pts[i] > hi) hi = t.pts[i];
+  }
+  const float span = hi - lo;
+  const float minSpan = t.prev * 0.004f;  // Keep the quiet-market scale floor.
+  const float pad = span < minSpan ? (minSpan - span) * 0.5f : 0;
+  lo -= pad;
+  hi += pad;
+  // Leave three pixels at either end for the latest-price marker.
+  cy0 += 3;
+  cy1 -= 3;
+  bodyDashes(cx0, cx1, tileY(t.prev, lo, hi, cy0, cy1) + gDy, 4);
   int px = cx0, py = 0;
   for (int i = 0; i < n; i++) {
     int x = cx0 + (int)((long)(cx1 - cx0) * i / (n - 1));
-    int y = tileY(t.pts[i], arb, art, cy0, cy1);
-    if (i) lineSeg(px, py, x, y, CB, 1);
+    int y = tileY(t.pts[i], lo, hi, cy0, cy1);
+    if (i) lineSeg(px, py, x, y, CB, 2);
     px = x; py = y;
   }
-  fillRect(px - 1, py - 1, 3, 3, CB);                             // 最新价小方点
+  ring(px, py, 3, 0, CB);
 }
 
 static void triArrow(int cx, int y0, bool up, int w, int h, int c)
@@ -485,52 +548,41 @@ void pageMarket(const Env& e)
 {
   canvasClear(CW);
   drawHeader(e.now);
-
-  const int GX = 8, GY = 74, CWd = 261, CHt = 208;   // 显示位置 58..474（含 gDy）
-  const int gx1 = GX + CWd * 3, gy1 = GY + CHt * 2;
-
-  int tn = e.tileN > 6 ? 6 : e.tileN;
-  for (int i = 0; i < tn; i++) {
-    const MktTile& t = e.tiles[i];
-    int x0 = GX + (i % 3) * CWd;
-    int y0 = GY + (i / 3) * CHt;
-    bool up = t.pct > 0;
-
-    if (up) fillRect(x0, y0, CWd, 22, CB);           // 通栏黑条，不留白缝
-    int fg = up ? CW : CB;
-    drawText(x0 + 8, y0 + 2, t.name, F22B, fg);       // 墨迹 y0+5..y0+19，条内上下各留 3–5 px
-
-    char b[24];
-    if (t.price > 0) snprintf(b, sizeof(b), "%.*f", t.dec, t.price);
-    else snprintf(b, sizeof(b), "—");
-    drawText(x0 + CWd - 8, y0 + 1, b, F20, fg, 2);      // 与左侧名称同基线，离上边框 4–6 px
-
-    int cx0 = x0 + 8, cx1 = x0 + CWd - 8, cy0 = y0 + 30, cy1 = y0 + CHt - 32;
-    if (t.isK && t.kn > 2) tileCandles(cx0, cy0, cx1, cy1, t);
-    else tileLine(cx0, cy0, cx1, cy1, t);
-
-    int fy = y0 + CHt - 24;
-    snprintf(b, sizeof(b), "%.*f", t.dec, t.lo);
-    drawText(cx0, fy, b, F14, CB);
-
-    snprintf(b, sizeof(b), "%+.2f%%", t.pct);
-    int tw = textWidth(b, F16);
-    int gx = (cx0 + cx1) / 2 - (9 + 5 + tw) / 2;
-    if (t.pct != 0) triArrow(gx + 4, fy + 3, up, 9, 9, CB);
-    drawText(gx + 14, fy, b, F16, CB);
-
-    snprintf(b, sizeof(b), "%.*f", t.dec, t.hi);
-    drawText(cx1, fy, b, F14, CB, 2);
+  hLine(23, 776, 269 - gDy, CB);
+  for (int x = 270; x <= 530; x += 260) {
+    vLine(x, 80 - gDy, 252 - gDy, CB);
+    vLine(x, 286 - gDy, 461 - gDy, CB);
   }
 
-  // 表格线最后画，压在通栏黑条上面，格与格之间才分得清
-  hLine(GX - 1, gx1, GY - 1, CB, 1);
-  hLine(GX - 1, gx1, gy1, CB, 1);
-  vLine(GX - 1, GY - 1, gy1, CB, 1);
-  vLine(gx1, GY - 1, gy1, CB, 1);
-  vLine(GX + CWd, GY, gy1, CB, 1);
-  vLine(GX + CWd * 2, GY, gy1, CB, 1);
-  hLine(GX, gx1, GY + CHt, CB, 1);
+  for (int i = 0; i < e.tileN && i < 6; ++i) {
+    const MktTile& t = e.tiles[i];
+    const int x = 24 + i % 3 * 260, y = 84 + i / 3 * 207;
+    const int end = x + 232, bx = end - 84;
+    const bool up = t.pct > 0;
+    const int fg = up ? CW : CB;
+    char buf[32];
+
+    bodyText(x, y + 10, t.name, F22B, 140);
+    bodyBox(bx, y - 3, 84, 27, 6, CB);
+    if (!up) bodyBox(bx + 2, y - 1, 80, 23, 4, CW);
+    if (t.pct != 0) triArrow(bx + 15, y + 7 - gDy, up, 15, 8, fg);
+    else hLine(bx + 9, bx + 21, y + 10 - gDy, fg, 2);
+    snprintf(buf, sizeof(buf), "%.2f%%", fabs(t.pct));
+    bodyText(bx + 52, y + 11, buf, {17, 1, 0}, 54, BodyCenter, fg);
+
+    if (t.price > 0) snprintf(buf, sizeof(buf), "%.*f", t.dec, t.price);
+    else snprintf(buf, sizeof(buf), "—");
+    bodyText(x, y + 48, buf, {34, 1, 0}, 232);
+
+    const int top = y + 68 - gDy, bottom = y + 146 - gDy;
+    if (t.isK && t.kn > 2) tileCandles(x, top, end, bottom, t);
+    else tileLine(x, top, end - 2, bottom, t);
+
+    snprintf(buf, sizeof(buf), "低 %.*f", t.dec, t.lo);
+    bodyText(x, y + 161, buf, F16, 110);
+    snprintf(buf, sizeof(buf), "高 %.*f", t.dec, t.hi);
+    bodyText(end, y + 161, buf, F16, 110, BodyRight);
+  }
 }
 
 // ---------------------------------------------------------------- countdown
@@ -603,53 +655,39 @@ void pageCountdown(const Env& e)
     for (int k = 0; k + 1 < cnt - i; k++)
       if (ev[k].days > ev[k + 1].days) { CDEvent t = ev[k]; ev[k] = ev[k + 1]; ev[k + 1] = t; }
 
-  CDEvent main = ev[0];
-  char buf[64], chgbuf[32];
+  const CDEvent& main = ev[0];
+  char buf[64];
+  const int target = (weekdayOf(main.y, main.m, main.d) + 6) % 7;
+  vLine(354, 94 - gDy, 449 - gDy, CB);
+  snprintf(buf, sizeof(buf), "距离%s还有", main.label);
+  bodyText(185, 117, buf, {28, 1, 0}, 304, BodyCenter);
   snprintf(buf, sizeof(buf), "%d", main.days);
+  bodyText(155, 242, buf, {207, 1, 0}, 144, BodyCenter);
+  bodyText(237, 298, "天", {39, 1, 0}, 56);
+  snprintf(buf, sizeof(buf), "%d 月 %d 日   周%s", main.m, main.d, WEEK_CN7[(target + 1) % 7]);
+  bodyText(185, 370, buf, {25, 1, 0}, 310, BodyCenter);
 
-  // left block: the PC composes label / number / unit / date on a scratch canvas
-  // (number baseline 250, unit +14 right, label baseline 45, date baseline 302),
-  // crops to the ink box and centres it at (206, 274). Do the same maths here.
-  const Fnt* numF = &N232B;
-  int nw = textWidth(buf, *numF);
-  int unitW = textWidth("天", F48);
-  if (nw + 14 + unitW > 372) { numF = &N122B; }
-  const int ascN2 = (numF == &N232B) ? 188 : 130;
-  nw = textWidth(buf, *numF);
-  unitW = textWidth("天", F48);
-  snprintf(chgbuf, sizeof(chgbuf), "%02d/%02d 周%s", main.m, main.d,
-           WEEK_CN7[weekdayOf(main.y, main.m, main.d)]);
+  for (int i = 0; i < 7; ++i) {
+    const int x = 59 + i * 42;
+    if (i == wd) ring(x, 422 - gDy, 17, 0, CB);
+    else if (i == target) ring(x, 422 - gDy, 17, 15, CB);
+    bodyText(x, 422, WEEK_CN7[(i + 1) % 7], {17, 1, 0}, 25, BodyCenter, i == wd ? CW : CB);
+  }
 
-  int bl = 32000, bt = 32000, br = -32000, bb = -32000, l2, t2, r2, b2;
-  strInk(buf, *numF, 0, 250 - ascN2, &l2, &t2, &r2, &b2);
-  if (l2 < bl) bl = l2; if (r2 > br) br = r2; if (t2 < bt) bt = t2; if (b2 > bb) bb = b2;
-  strInk("天", F48, nw + 14, 250 - 51, &l2, &t2, &r2, &b2);
-  if (l2 < bl) bl = l2; if (r2 > br) br = r2; if (t2 < bt) bt = t2; if (b2 > bb) bb = b2;
-  strInk(main.label, F30, 0, 45 - 32, &l2, &t2, &r2, &b2);
-  if (l2 < bl) bl = l2; if (r2 > br) br = r2; if (t2 < bt) bt = t2; if (b2 > bb) bb = b2;
-  strInk(chgbuf, F20, 2, 302 - 22, &l2, &t2, &r2, &b2);
-  if (l2 < bl) bl = l2; if (r2 > br) br = r2; if (t2 < bt) bt = t2; if (b2 > bb) bb = b2;
-
-  const int ox = 206 - (br - bl + 1) / 2 - bl;
-  const int oy = 274 - (bb - bt + 1) / 2 - bt;
-
-  drawText(ox + 0, oy + 250 - ascN2, buf, *numF, CB);
-  drawText(ox + nw + 14, oy + 250 - 51, "天", F48G, CG);
-  drawText(ox + 0, oy + 45 - 32, main.label, F30G, CG);
-  drawText(ox + 2, oy + 302 - 22, chgbuf, F20G, CG);
-
-  vLine(400, 74, 474, CG, 1);
-
-  // right: the remaining four, one row each, 99 px apart
-  for (int i = 1; i < cnt && i <= 4; i++) {
-    int ry = 76 + (i - 1) * 99;
-    drawText(426, ry, ev[i].label, F22G, CG);
-    snprintf(buf, sizeof(buf), "%d", ev[i].days);
-    drawText(426, ry + 28, buf, F48B, CB);
-    int w = textWidth(buf, F48B);
-    drawText(426 + w + 6, ry + 50, "天", F22G, CG);
-    snprintf(buf, sizeof(buf), "%02d/%02d", ev[i].m, ev[i].d);
-    drawText(784, ry + 40, buf, F22B, CB, 2);
+  const int step = 96;
+  vLine(399, 126 - gDy, 126 + (cnt - 2) * step - gDy, CB);
+  for (int i = 1; i < cnt; ++i) {
+    const CDEvent& item = ev[i];
+    const int cy = 126 + (i - 1) * step;
+    if (i < cnt - 1) bodyDashes(425, 775, cy + step / 2, 5);
+    ring(399, cy - gDy, 7, 0, CW);
+    ring(399, cy - gDy, 6, 4, CB);
+    bodyText(427, cy - 14, item.label, {27, 1, 0}, 170);
+    snprintf(buf, sizeof(buf), "%d 月 %d 日   周%s", item.m, item.d, WEEK_CN7[weekdayOf(item.y, item.m, item.d)]);
+    bodyText(427, cy + 20, buf, {18, 0, 0}, 170);
+    snprintf(buf, sizeof(buf), "%d", item.days);
+    bodyText(740, cy, buf, {51, 1, 0}, 130, BodyRight);
+    bodyText(754, cy + 10, "天", F20, 24);
   }
 }
 
@@ -860,24 +898,21 @@ void pageGlobal(const Env& e)
     hLine(16, 784, 310, CG, 1);
     return;
   }
-  int n = e.newsN > 9 ? 9 : e.newsN;
-  const int top = 96;
-  const float rh = (474 - top) / (float)n;
-  for (int i = 0; i < n; i++) {
-    int y = top + (int)(i * rh);
+  const int n = e.newsN > 9 ? 9 : e.newsN;
+  for (int i = 0; i < n; ++i) {
+    const int cy = i == 0 ? 100 : 111 + 42 * i;
     snprintf(buf, sizeof(buf), "%02d", i + 1);
-    drawText(16, y + 2, buf, F22B, CB);
-    char t[96];
-    fitEllipsis(e.news[i].title, t, sizeof(t), 645, F20);
-    drawText(70, y + 6, t, F20, CB);
-    if (e.news[i].hm[0]) drawText(784, y + 10, e.news[i].hm, F16G, CG, 2);
-    if (i) hLine(16, 784, y - 1, CG, 1);
+    if (!i) bodyBox(23, cy - 16, 40, 32, 5, CB);
+    bodyText(43, cy, buf, {19, 1, 0}, 34, BodyCenter, i ? CB : CW);
+    const Fnt titleFont = i ? F22 : Fnt{28, 1, 0};
+    char title[100];
+    fitEllipsis(e.news[i].title, title, sizeof(title), 619, titleFont);
+    bodyText(80, cy, title, titleFont, 619);
+    if (e.news[i].hm[0]) bodyText(776, cy, e.news[i].hm, {18, 0, 0}, 65, BodyRight);
+    if (!i && n > 1) hLine(23, 776, 132 - gDy, CB, 2);
+    if ((i == 3 || i == 6) && i + 1 < n) hLine(23, 776, cy + 21 - gDy, CB);
   }
 }
-
-
-
-
 
 // incremental-build timing probe 193318
 // probe2 194044

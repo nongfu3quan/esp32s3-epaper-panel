@@ -4,7 +4,7 @@ function resetOrder() {
   const s=ui.state;
   if(!s)return;
   $('turn').value=s.turn;
-  mask=s.pm||127;
+  mask=s.pm||ALL_PAGES;
   order=(s.seq||'').split(',').filter(Boolean).map(Number);
   ui.dirty.order=false;
   picksDraw();updateDraftButtons();

@@ -14,7 +14,7 @@ const start=Date.now();
 const list=['山间晨雾','北方的湖','黄昏','远山','日出','雨后','长风','天空','秋天','松林','海面','山谷'];
 const names=Array.from({length:26},(_,i)=>(i+1).toString().padStart(2,'0')+'_'+list[i%list.length]+'.bmp');
 const data={mode:1,page:7,cur:names[0],fix:'',turn:200,ieve:300,rev:9,gver:0,led:'auto',bright:55,
-  rssi:-42,pm:127,seq:'0,6,1,2,3,4,5',ssid:'Studio Wi-Fi',city:'秦皇岛',pay:15,cdn:'旅行',cdd:'2028-05-01',
+  rssi:-42,pm:63,seq:'0,1,2,3,4,5',ssid:'Studio Wi-Fi',city:'秦皇岛',pay:15,cdn:'旅行',cdd:'2028-05-01',
   ip:'192.168.1.75',free:155172,sdu:131203072,sdt:31260147712,live:false,pending:false,fl:0,save:1};
 let change=null,seen=Date.now()-55000;
 function queue(photo,page=7) {

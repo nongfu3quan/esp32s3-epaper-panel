@@ -117,21 +117,21 @@ int main(){
   assert(photos.back()=="0" && !strcmp(cfg.imgFix,"fixed.bmp"));
   // While a photo is being pushed, the web side can enqueue a change to the information carousel.
   atPhoto=[]{
-    queue.push_back({Action::Pages,0x42,false,"6,1","",350});
+    queue.push_back({Action::Pages,0x4A,false,"6,3,1","",350});
     queue.push_back({Action::Cast,MODE_INFO});
   };
   appLoop();
-  assert(modeInfo() && saves==2 && cfg.turn==350 && gCmd.jump==7 && photos.size()==6);
+  assert(modeInfo() && saves==2 && cfg.turn==350 && gCmd.jump==2 && photos.size()==6);
   atPhoto={};
   cfg.turn=10;
   appLoop();
-  assert(screens.back()==6 && flushes==1 && wipes==0 && photos.size()==6);
+  assert(screens.back()==1 && flushes==1 && wipes==0 && photos.size()==6);
   assert(nowMs-displayed==10000 && gInfoAt==displayed);
   appLoop();
-  assert(screens.back()==1 && flushes==1 && wipes==1);
+  assert(screens.back()==3 && flushes==1 && wipes==1);
   assert(nowMs-displayed==10000 && gInfoAt==displayed);
   appLoop();
-  assert(screens.back()==6 && flushes==2 && wipes==1);
+  assert(screens.back()==1 && flushes==2 && wipes==1);
   queue.push_back({Action::Pages,2,false,"1"});
   appLoop();appLoop();
   assert(screens.back()==1 && flushes==2);
