@@ -7,6 +7,7 @@ void ftSetPutPixel(PutPixelFn fn);
 // 每次真正完成一次字体块读取才通报进度，失败重试不能掩盖卡死。
 void ftSetSdHooks(bool (*remount)(), void (*progress)());
 
+bool ftReady();
 bool ftInit(); // /fonts/msyh.ttc 或 /fonts/ui.ttc，粗体 /fonts/msyhbd.ttc
 int  ftTextWidth(const char* s, int px, bool bold = false);
 int  ftCapTop(int px, bool bold = false);   // 'H' 顶到基线距离，用来对齐墨迹位置

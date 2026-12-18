@@ -328,6 +328,7 @@ bool wxCachePut(const WxData& w)
   if (!sdOk || !w.ok) return false;
   struct tm now;
   time_t tt = time(nullptr);
+  if (tt < CLOCK_MIN_TIME) return false;
   localtime_r(&tt, &now);
   int ymd = (now.tm_year + 1900) * 10000 + (now.tm_mon + 1) * 100 + now.tm_mday;
 
@@ -378,12 +379,17 @@ bool wxCacheGet(WxData& w)
   localtime_r(&tt, &now);
   int today = (now.tm_year + 1900) * 10000 + (now.tm_mon + 1) * 100 + now.tm_mday;
   int ymd = doc["ymd"] | 0;
+  if (ymd < 20230101 || ymd > 20991231) return false;
   struct tm a = {0}, nb = {0};
   a.tm_year  = ymd / 10000 - 1900;  a.tm_mon  = (ymd / 100 % 100) - 1;  a.tm_mday  = ymd % 100;     a.tm_hour  = 12;
   nb.tm_year = today / 10000 - 1900; nb.tm_mon = (today / 100 % 100) - 1; nb.tm_mday = today % 100; nb.tm_hour = 12;
-  int delta = (int)((mktime(&nb) - mktime(&a)) / 86400);
+  const time_t snapshot = mktime(&a);
+  if (snapshot < 0 || (a.tm_year + 1900) * 10000 + (a.tm_mon + 1) * 100 + a.tm_mday != ymd) return false;
+  // Before SNTP we can show an explicitly dated snapshot, never a "today" forecast.
+  int delta = tt < CLOCK_MIN_TIME ? 0 : int((mktime(&nb) - snapshot) / 86400);
   if (delta < 0 || delta > 6) { Serial.printf("sd: weather cache stale %d d\n", delta); return false; }
 
+  w.cachedYmd = ymd;
   w.temp = doc["t"].as<float>();
   w.feels = doc["f"].as<float>();
   w.hum  = doc["h"] | 0;

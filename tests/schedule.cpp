@@ -51,6 +51,7 @@ static bool geocodeCity(const char*,float&,float&){return false;}
 static void webDiskStats(){} static void webPublishCfg(){}
 static void wifiJoin(int){} static void beat(){} static void clearQuoteCache(){}
 static void dropPrefetch(){}
+static bool validClock(const struct tm& t) { return t.tm_year >= 123; }
 struct WxData {} wx;
 static int alm,mktTiles,tileN,news,newsN,newsSrc,quote,quoteSrc;
 static const char* PAGE_NAMES[PAGE_COUNT]={};

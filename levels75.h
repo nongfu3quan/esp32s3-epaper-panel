@@ -8,19 +8,6 @@
 //   中间调偏红 R-G 从弱脉冲版(0x2F)的 +39 降到 +25（快扫亮度段最大 +33），暗部不发红、黑位更实。
 static const int IMG_NLV = 85;
 
-static const float IMG_REF[86] = {
-  0.0000f, 0.0044f, 0.0047f, 0.0058f, 0.0075f, 0.0088f, 0.0088f, 0.0091f,
-  0.0105f, 0.0138f, 0.0141f, 0.0152f, 0.0177f, 0.0185f, 0.0185f, 0.0185f,
-  0.0188f, 0.0188f, 0.0190f, 0.0199f, 0.0210f, 0.0210f, 0.0257f, 0.0279f,
-  0.0287f, 0.0292f, 0.0292f, 0.0301f, 0.0323f, 0.0339f, 0.0375f, 0.0408f,
-  0.0466f, 0.0513f, 0.0560f, 0.0593f, 0.0593f, 0.0635f, 0.0723f, 0.0822f,
-  0.0935f, 0.1109f, 0.1280f, 0.1559f, 0.1689f, 0.1915f, 0.2094f, 0.2296f,
-  0.2547f, 0.2776f, 0.3033f, 0.3253f, 0.3491f, 0.3767f, 0.4029f, 0.4329f,
-  0.4578f, 0.4917f, 0.5240f, 0.5519f, 0.5803f, 0.6087f, 0.6355f, 0.6647f,
-  0.6871f, 0.7136f, 0.7370f, 0.7561f, 0.7781f, 0.7994f, 0.8212f, 0.8411f,
-  0.8609f, 0.8825f, 0.9026f, 0.9222f, 0.9401f, 0.9547f, 0.9655f, 0.9749f,
-  0.9812f, 0.9843f, 0.9884f, 0.9928f, 0.9956f, 1.0000f};
-
 static const float IMG_REF_MEAS[86] = {
   0.0000f, 0.0044f, 0.0047f, 0.0058f, 0.0075f, 0.0088f, 0.0088f, 0.0091f,
   0.0105f, 0.0138f, 0.0141f, 0.0152f, 0.0177f, 0.0185f, 0.0185f, 0.0185f,
@@ -45,7 +32,7 @@ static const uint8_t IMG_ROUNDS[85] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
 
 static inline const float* imgRefTable()
 {
-  return IMG_MAP_MODE == 2 ? IMG_REF_MEAS : IMG_REF;
+  return IMG_REF_MEAS;
 }
 
 #define IMG_ROW_BANDS 24
@@ -98,4 +85,17 @@ static inline void imgRowMap(int y, uint8_t* out256)
     while (k < IMG_NLV && (float)v > thr[k]) ++k;
     out256[v] = (uint8_t)k;
   }
+}
+
+// Thumbnails and /api/shot must use the same level -> reflectance conversion.
+static inline uint8_t imgReflect(uint8_t level)
+{
+  return (uint8_t)(imgRefTable()[level < IMG_NLV ? level : IMG_NLV] * 255.0f + 0.5f);
+}
+
+static inline void imgPreviewRow(int y, uint8_t* row, int width)
+{
+  uint8_t map[256];
+  imgRowMap(y, map);
+  for (int x = 0; x < width; ++x) row[x] = imgReflect(map[row[x]]);
 }

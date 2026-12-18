@@ -29,26 +29,44 @@ static void lunarMonthDay(int y, int m, int d, char* out, size_t n)
   snprintf(out, n, "%s%s%s", L.leap ? "闰" : "", MONTH_CN[L.lm - 1], day);
 }
 
-// City + date/weekday/lunar + clock, the single header every page shares.
-// Drawn with -gDy compensation so the compact header text stays put while all
-// page bodies (@gDy) rise; every page ends up with the same 50 px top band.
-static void drawHeader(const struct tm& t, bool withClock = true, int ruleY = 50)
+// The full page and the minute tick must share exactly the same clock window.
+static constexpr int CLK_X = 656, CLK_Y = 0, CLK_W = 128, CLK_H = 58, HDR_RULE = 50;
+static void fitEllipsis(const char* in, char* out, size_t n, int maxW, const Fnt& f);
+
+static void drawHeaderClock(const struct tm& t)
 {
-  char buf[180];
-  snprintf(buf, sizeof(buf), "%s", cfg.city);
-  drawText(16, 4 - gDy, buf, F30B, CB);
+  char clock[12] = "--:--";
+  if (validClock(t)) snprintf(clock, sizeof(clock), "%02d:%02d", t.tm_hour, t.tm_min);
+  drawText(CLK_X + CLK_W, 2 - gDy, clock, F48B, CB, 2);
+}
 
-  char lunar[40] = "";
-  lunarMonthDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, lunar, sizeof(lunar));
-  snprintf(buf, sizeof(buf), "%d/%02d/%02d  星期%s  农历%s", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, WEEK_CN7[t.tm_wday], lunar);
-  int dx = 16 + textWidth(cfg.city, F30B) + 28;
-  drawText(dx, 4 - gDy, buf, F30B, CB);
-
-  if (withClock) {
-    snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
-    drawText(784, 2 - gDy, buf, F48B, CB, 2);
+static void drawHeader(const struct tm& t)
+{
+  char date[128] = "时间未同步";
+  if (validClock(t)) {
+    char lunar[40] = "";
+    lunarMonthDay(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, lunar, sizeof(lunar));
+    snprintf(date, sizeof(date), "%d/%02d/%02d  星期%s  农历%s", t.tm_year + 1900,
+             t.tm_mon + 1, t.tm_mday, WEEK_CN7[t.tm_wday], lunar);
   }
-  hLine(16, 784, ruleY - gDy, CB, 1);
+  constexpr int left = 16, gap = 28, end = CLK_X - 8;
+  int dateWidth = textWidth(date, F30B);
+  Fnt dateFont = F30B;
+  if (dateWidth > end - left - gap - 66) {
+    dateFont = F22B;
+    dateWidth = textWidth(date, dateFont);
+  }
+  const int available = end - left - dateWidth;
+  Fnt cityFont = F30B;
+  if (textWidth(cfg.city, cityFont) + 10 > available) cityFont = F22B;
+  char city[sizeof(cfg.city) + 4];
+  fitEllipsis(cfg.city, city, sizeof(city), available - 10, cityFont);
+  const int cityWidth = textWidth(city, cityFont);
+  const int dx = left + cityWidth + min(gap, available - cityWidth);
+  drawText(left, (cityFont.px == 30 ? 4 : 8) - gDy, city, cityFont, CB);
+  drawText(dx, (dateFont.px == 30 ? 4 : 8) - gDy, date, dateFont, CB);
+  drawHeaderClock(t);
+  hLine(left, CLK_X + CLK_W, HDR_RULE - gDy, CB, 1);
 }
 
 // ---------------------------------------------------------------- weather
@@ -109,6 +127,10 @@ void pageWeather(const Env& e)
   WxData& w = *e.wx;
   canvasClear(CW);
   drawHeader(e.now);
+  if (!w.ok) {
+    drawText(400, 225, "暂无天气数据", F30B, CB, 1);
+    return;
+  }
 
   char buf[64];
   int temp = (int)lroundf(w.temp);
@@ -119,7 +141,11 @@ void pageWeather(const Env& e)
 
   snprintf(buf, sizeof(buf), "体感 %d°", (int)lroundf(w.feels));
   drawText(18, 244, buf, F22G, CG);
-  // 室温那行已撤：芯片结温随负载漂，读数不可信
+  if (w.cachedYmd) {
+    snprintf(buf, sizeof(buf), "缓存 %04d/%02d/%02d", w.cachedYmd / 10000,
+             w.cachedYmd / 100 % 100, w.cachedYmd % 100);
+    drawText(18, 273, buf, F16G, CG);
+  }
 
   int L = 16 + tw + 24, R = 430;
   int isize = (R - L) - 8;
@@ -191,9 +217,11 @@ void pageWeather(const Env& e)
     if (fits) { pick = k; break; }
   }
 
+  if (!validClock(e.now)) {
+    drawText(400, 365, "校时后显示七日预报", F22, CB, 1);
+    return;
+  }
   time_t tt = time(nullptr);
-  struct tm base;
-  localtime_r(&tt, &base);
   for (int i = 0; i < 7; i++) {
     int x = 16 + (int)(i * cellw);
     time_t d = tt + (time_t)i * 86400;
@@ -243,7 +271,6 @@ static bool festKeep(const char* s)
 
 // Physical panel coordinates for the four compact page bodies. Do not change
 // gDy: the shared header and the other renderers still use the legacy origin.
-static void fitEllipsis(const char* in, char* out, size_t n, int maxW, const Fnt& f);
 
 enum BodyAlign { BodyLeft, BodyCenter, BodyRight };
 static void bodyText(int x, int cy, const char* text, Fnt font, int maxW,
@@ -562,7 +589,12 @@ void pageMarket(const Env& e)
     const int fg = up ? CW : CB;
     char buf[32];
 
-    bodyText(x, y + 10, t.name, F22B, 140);
+    bodyText(x, y + 10, t.name, F22B, t.stale ? 98 : 140);
+    if (!(t.price > 0)) {
+      bodyText(x + 116, y + 84, "暂无数据", F22, 224, BodyCenter);
+      continue;
+    }
+    if (t.stale) bodyText(bx - 8, y + 10, "缓存", F16, 38, BodyRight);
     bodyBox(bx, y - 3, 84, 27, 6, CB);
     if (!up) bodyBox(bx + 2, y - 1, 80, 23, 4, CW);
     if (t.pct != 0) triArrow(bx + 15, y + 7 - gDy, up, 15, 8, fg);

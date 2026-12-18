@@ -6,6 +6,7 @@
 #include <esp_partition.h>
 
 #include "config75.h"
+#include "serial75.h"
 #include "gfx75.h"
 #include "panel75.h"
 #include "net75.h"
@@ -18,7 +19,7 @@
 #include "led75.h"
 
 static const int PAGE_COUNT = 8;
-static const int PAGE_IMG = 7;          // 最后一页 = SD 图片页（20 档灰）
+static const int PAGE_IMG = 7;          // 独立相框，85 轮、86 级
 static const uint32_t WEATHER_TTL = 600000;
 static const char* PAGE_NAMES[PAGE_COUNT] = {"weather", "calendar", "market", "countdown", "daily", "global", "almanac", "image"};
 
@@ -43,9 +44,6 @@ static void webPublishCfg();
 static uint32_t inkOf(const uint8_t* p);
 static void webShotPublish(bool photo);
 static inline void dropPrefetch();          // 定义在后面（预渲染那一节），串口/网页都要能作废旧帧
-
-// Clock window the PC refreshed every minute: x 656..784, y 0..58.
-static const int CLK_X = 656, CLK_Y = 0, CLK_W = 128, CLK_H = 58;
 
 // ---------------------------------------------------------------- watchdog
 // A blocked TLS socket or a never-deasserting BUSY can freeze the loop forever;
@@ -102,57 +100,58 @@ static void splash()
   panelShowBW();
 }
 
-static void pollSerial()
+static void serialCommand(char c, int v, int g, int b)
 {
-  while (Serial.available()) {
-    int c = Serial.read();
-    if (c == 'n' || c == 'N') gCmd.askRedraw();
-    else if (c == 'p') {                      // p<n>: jump to page n for a frame dump
-      int v = Serial.parseInt();
-      if (v >= 1 && v <= PAGE_COUNT) gCmd.askJump(v);
-    }
-    else if (c == 'R' || c == 'r') {          // 恢复出厂：配置只在卡上，删了它重启
-      bool ok = cfgFactoryReset();
-      Serial.printf("factory reset: %s, restarting\n", ok ? "ok" : "fail");
-      delay(200);
+  switch (c) {
+    case '?':
+      Serial.println("To remove SD settings and backup, send CONFIRM RESET within 30 s.");
+      break;
+    case '!':
+      if (!sdOk || !cfgFactoryReset()) { Serial.println("factory reset failed"); break; }
+      Serial.println("factory reset: ok, restarting");
+      Serial.flush();
       ESP.restart();
-    }
-    else if (c == 'B' || c == 'b') sdDumpLog();        // print /boot.log and .1
-    else if (c == 'M' || c == 'm') {                    // toggle "always live" for the market tiles
+      break;
+    case 'n': case 'N': gCmd.askRedraw(); break;
+    case 'p': if (v >= 1 && v <= PAGE_COUNT) gCmd.askJump(v); break;
+    case 'b': case 'B': sdDumpLog(); break;
+    case 'm': case 'M':
       gForceLive = !gForceLive;
       Serial.printf("forceLive=%d\n", (int)gForceLive);
-    }
-    else if (c == 'K' || c == 'k') sdFillLog();        // force a log rotation
-    else if (c == 'Q' || c == 'q') {                   // 清金句缓存；下次进金句页重新取（不在串口线程里拉网）
+      break;
+    case 'k': case 'K': sdFillLog(); break;
+    case 'q': case 'Q':
       clearQuoteCache();
       dropPrefetch();
       Serial.println("quote: cache cleared");
-    }
-    else if (c == 'L') {                              // L<r>,<g>,<b>: 手动定色，例如 L255,0,0
-      int r = Serial.parseInt(), g = Serial.parseInt(), b = Serial.parseInt();
-      ledManualColor((uint8_t)constrain(r, 0, 255), (uint8_t)constrain(g, 0, 255), (uint8_t)constrain(b, 0, 255));
-      Serial.printf("led=%d,%d,%d (manual)\n", r, g, b);
-    }
-    else if (c == 'l') {                              // l: 交回状态灯（在线色轮/断网红）
-      ledAutoReq();
-      Serial.println("led=status");
-    }
-    else if (c == 'G') {                              // G<n>: 彩虹渐变 n 秒（默认 6），20 fps
-      int s = Serial.parseInt();
-      if (s <= 0 || s > 60) s = 6;
-      Serial.printf("led: rainbow %ds\n", s);
-      ledRainbow((uint16_t)(s * 1000));
+      break;
+    case 'L':
+      if (v <= 255 && g <= 255 && b <= 255) {
+        ledManualColor(v, g, b);
+        Serial.printf("led=%d,%d,%d (manual)\n", v, g, b);
+      }
+      break;
+    case 'l': ledAutoReq(); Serial.println("led=status"); break;
+    case 'G':
+      if (v <= 0 || v > 60) v = 6;
+      Serial.printf("led: rainbow %ds\n", v);
+      ledRainbow((uint16_t)(v * 1000));
       Serial.println("led: rainbow done");
-    }
-    else if (c == 'V') {                              // V<n>: 临时改灯的总亮度 0..255（默认 55）
-      int v = Serial.parseInt();
-      if (v >= 0 && v <= 255) { gLedBright = (uint8_t)v; gLedRefreshReq = true; Serial.printf("led bright=%d\n", v); }
-    }
-    else if (c == 'T') {                              // T<n>: 临时改翻页间隔（秒），不落盘
-      int v = Serial.parseInt();
-      if (v > 0 && v <= 65535) { cfg.turn = v; webPublishCfg(); gCmd.askRedraw(); Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
-    }
+      break;
+    case 'V':
+      if (v <= 255) { gLedBright = (uint8_t)v; gLedRefreshReq = true; Serial.printf("led bright=%d\n", v); }
+      break;
+    case 'T':
+      if (v > 0) { cfg.turn = v; webPublishCfg(); gCmd.askRedraw(); Serial.printf("turn=%u\n", (unsigned)cfg.turn); }
+      break;
   }
+}
+
+static void pollSerial()
+{
+  static SerialCommands commands;
+  for (int i = 0; i < 128 && Serial.available(); ++i) commands.feed(Serial.read(), millis(), serialCommand);
+  commands.idle(millis(), serialCommand);
 }
 
 // 两次联网尝试（各 6 s 上限）；都失败就退到卡上上次成功的快照，别把首屏拖成 30 s。
@@ -174,16 +173,13 @@ static bool fetchWeatherRetry()
 // Only the clock box is re-rendered, then pushed as a partial refresh (1.5-2 s).
 // The wipe must stop above the header rule (now at y = HDR_RULE), otherwise every
 // minute tick erases a 128 px gap in the line; the rule is re-struck as a guard.
-static const int HDR_RULE = 50;
 static int gClockMin = -1;                  // 屏上时钟现在是哪一分钟（-1 = 未知）
 
 static void paintClock(const struct tm& t)
 {
   int wipeH = HDR_RULE - CLK_Y;               // 0..49, rule row untouched
   fillRect(CLK_X, CLK_Y - gDy, CLK_W, wipeH, CW);
-  char buf[12];
-  snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
-  drawText(784, 2 - gDy, buf, F48B, CB, 2);
+  drawHeaderClock(t);
   hLine(CLK_X, 784, HDR_RULE - gDy, CB, 1);   // re-strike the missing piece
 
   gClockMin = t.tm_hour * 60 + t.tm_min;
@@ -200,6 +196,13 @@ static void clockTick(const struct tm& t)
 
 static void drawPage(Env& e)
 {
+  if (!validClock(e.now) && (page == PAGE_CALENDAR || page == 3)) {
+    canvasClear(CW);
+    drawHeader(e.now);
+    drawText(400, 215, page == PAGE_CALENDAR ? "日历等待校时" : "倒计时等待校时", F30B, CB, 1);
+    drawText(400, 270, "联网后自动更新", F22, CB, 1);
+    return;
+  }
   switch (page) {
     case 0: pageWeather(e); break;
     case PAGE_CALENDAR: pageCalendar(e); break;
@@ -207,7 +210,7 @@ static void drawPage(Env& e)
     case 3: pageCountdown(e); break;
     case 4: pageDaily(e); break;
     case 5: pageGlobal(e); break;
-    case PAGE_IMG: break;          // 图片页自己推屏（清场+20 遍），不走这块平面
+    case PAGE_IMG: break;          // 图片页独立清屏并驱动 85 轮
   }
 }
 
@@ -276,6 +279,8 @@ static void showImageOnce(const char* once)
 
 #include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
 
+static bool wasOnline = false, hadClock = false;
+
 // 每次等待都让串口、配置和 SD 请求得到处理。
 static inline void svcTick()
 {
@@ -283,7 +288,22 @@ static inline void svcTick()
   pollSerial();
   webApplyPending();
   static uint32_t lastRetry = 0;
-  if (WiFi.status() != WL_CONNECTED && uint32_t(millis() - lastRetry) >= 30000U) {
+  const bool online = WiFi.status() == WL_CONNECTED;
+  const bool synced = time(nullptr) >= CLOCK_MIN_TIME;
+  const bool recovered = (online && !wasOnline) || (synced && !hadClock);
+  wasOnline = online;
+  hadClock = synced;
+  if (recovered) {
+    wxFailAt = 0;
+    if (wx.cachedYmd) { wx = WxData{}; wxCacheGet(wx); }
+    dropPrefetch();
+    if (modeInfo() && gPageVis != PAGE_IMG) gCmd.askRedraw();
+  }
+  if (modeInfo() && !ftReady() && ftInit()) {
+    dropPrefetch();
+    if (gPageVis != PAGE_IMG) gCmd.askRedraw();
+  }
+  if (!online && uint32_t(millis() - lastRetry) >= 30000U) {
     lastRetry = millis();
     WiFi.reconnect();
   }
@@ -390,27 +410,25 @@ static void enterPage(Env& e)
     // 开机读的是卡上快照（wxFresh 还是 false）：第一次进天气页必须联网刷一遍；
     // 刷失败就用快照出图，10 分钟内不再重试，免得每次翻到天气页都卡 12 s。
     bool need = !wxFresh || millis() - lastWx > WEATHER_TTL;
-    if (need && (wxFailAt == 0 || uint32_t(millis() - wxFailAt) > WEATHER_TTL)) {
-      if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+    if (!wx.ok && WiFi.status() != WL_CONNECTED) wxCacheGet(wx);
+    if (need && WiFi.status() == WL_CONNECTED &&
+        (wxFailAt == 0 || uint32_t(millis() - wxFailAt) > WEATHER_TTL)) {
       if (fetchWeatherRetry()) { wxFresh = true; lastWx = millis(); }
       else wxFailAt = millis();
     }
     e.wx = &wx;
   }
-  if (page == PAGE_CALENDAR) {
+  if (page == PAGE_CALENDAR && validClock(e.now)) {
     // 当天先看 SD 缓存（/alm.txt），没有才打接口盒子；一天只联一次
     almEnsure(alm, e.now);
   }
   if (page == 2) {
-    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
     marketTilesRefresh(mktTiles, tileN, e.now);      // 六格：分时 / 30 日 K
   }
   if (page == 4) {
-    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
     fetchQuote(quote, &quoteSrc);
   }
   if (page == 5) {
-    if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
     fetchNews(news, newsN, newsSrc);
   }
   netBudgetClear();
@@ -454,24 +472,11 @@ void setup()
 
   ledConnecting();                  // 蓝：正在连 WiFi
   WiFi.setAutoReconnect(true);
-  if (!wifiJoin(modeFrame() ? 5 : 25) && modeInfo()) {
-    ledRaw(26, 0, 0);
-    canvasClear(CW);
-    drawText(400, 170, "WiFi 连接失败", F30, CB, 1);
-    drawText(400, 230, "请检查热点名与密码", F22, CB, 1);
-    panelShowBW();
-    // stay here and keep retrying; sending 'R' over USB clears the stored config
-    // (feed the watchdog while waiting, otherwise it reboots us every 90 s and
-    //  every reboot re-flushes the panel)
-    while (true) {
-      for (int i = 0; i < 30; i++) { delay(1000); beat(); pollSerial(); }
-      if (wifiJoin(15)) break;
-      beat();
-    }
-  }
-  // 相框不需要时间和网络，离线也能启动，联网后 SNTP 自动对时。
-  if (modeFrame()) configTzTime("CST-8", "ntp.aliyun.com", "cn.pool.ntp.org");
-  else clockSync();
+  wasOnline = wifiJoin(modeFrame() ? 5 : 25);
+  if (!wasOnline) Serial.println("offline: using SD cache, retrying WiFi in background");
+  if (modeInfo() && wasOnline) clockSync();
+  else configTzTime("CST-8", "ntp.aliyun.com", "cn.pool.ntp.org");
+  hadClock = time(nullptr) >= CLOCK_MIN_TIME;
   // 在无线电运行、尚未启动网页服务和渲染任务时复验卡速。
   // 卡上如果有日志和字体句柄，由 imgRemount 统一关闭后再重新挂载。
   if (sdOk && !sdProbe(sdKHz)) {
@@ -603,7 +608,7 @@ static bool stayInfoPage(Env& e)
     time_t tt = time(nullptr);
     struct tm now;
     localtime_r(&tt, &now);
-    if (now.tm_hour * 60 + now.tm_min != gClockMin) { clockTick(now); beat(); }
+    if (validClock(now) && now.tm_hour * 60 + now.tm_min != gClockMin) { clockTick(now); beat(); }
     if (!preDone && stayMs - waited <= PRE_LEAD * 1000U) {
       prefetchPage(e);
       preDone = true;

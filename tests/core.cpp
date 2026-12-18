@@ -8,6 +8,8 @@
 #include <random>
 #include <string>
 #include <vector>
+#include <fstream>
+#include "serial75.h"
 #include "config_json75.h"
 #include "imgcodec.h"
 #include "levels75.h"
@@ -350,11 +352,20 @@ static void imageTests() {
     uint8_t v=indices[i];
     target[i]=bmpLuma(v,255-v,uint8_t(v*3));
   }
-  uint32_t expected[256]={};
-  for(auto c:target)++expected[c];
   uint8_t levels[256];
-  bmpLevelLut(expected,P,IMG_REF,IMG_NLV,IMG_SHADOW,levels);
-  assert(std::is_sorted(levels,levels+256) && levels[0]==0 && levels[255]==IMG_NLV);
+  std::ofstream reference(".test/preview.bin",std::ios::binary);
+  assert(reference);
+  for (int y=0;y<H;y++) {
+    imgRowMap(y,levels);
+    assert(std::is_sorted(levels,levels+256) && levels[255]<=IMG_NLV);
+    uint8_t preview[256];
+    for(int i=0;i<256;i++)preview[i]=uint8_t(i);
+    imgPreviewRow(y,preview,256);
+    for(int i=0;i<256;i++)assert(preview[i]==imgReflect(levels[i]));
+    reference.write(reinterpret_cast<const char*>(preview),sizeof(preview));
+  }
+  assert(reference);
+  std::cout<<"PASS: 122880 row/gray pairs reproduce panel snapshot levels\n";
   for (int bpp : {8,24}) for (bool topDown : {true,false}) {
     int off=bpp==8?BMP_HDR:54;
     int bytes=bpp/8;
@@ -393,14 +404,12 @@ static void imageTests() {
     for(int step:{1,2,5}) {
       calls=0;
       Buffer scratch(info.rowB*16),out(P/(step*step));
-      uint32_t hist[256];
-      assert(bmpDecode(info,readAt,scratch.data(),scratch.size(),out.data(),step,hist));
-      assert(!memcmp(hist,expected,sizeof(hist)));
+      assert(bmpDecode(info,readAt,scratch.data(),scratch.size(),out.data(),step));
       assert(calls==(bpp==8?31:30));
       for(int y=0;y<H;y+=step)for(int x=0;x<W;x+=step)
         assert(out.at((y/step)*(W/step)+x/step)==target[y*W+x]);
       auto fail=[](uint32_t,uint8_t*,uint32_t){return false;};
-      assert(!bmpDecode(info,fail,scratch.data(),scratch.size(),out.data(),step,hist));
+      assert(!bmpDecode(info,fail,scratch.data(),scratch.size(),out.data(),step));
     }
   }
   std::cout << "PASS: 8/24-bit BMP, color palette, both orientations, thumbnail parity, bad headers and short reads\n";
@@ -424,7 +433,31 @@ static void imageTests() {
   std::cout << "PASS: 4 full-size images x "<<IMG_NLV<<" passes, both bit planes checked per pixel ("<<frames<<" pulse frames)\n";
 }
 
+static void serialTests() {
+  SerialCommands cmds;
+  std::string actions;
+  auto emit=[&](char op,int r,int g,int b){
+    actions+=op;
+    if(op=='L')assert(r==255&&g==3&&b==10);
+    if(op=='p')assert(r==4);
+  };
+  auto send=[&](const char* text,uint32_t now){
+    while(*text)cmds.feed(*text++,now,emit);
+  };
+  send("r\rR\nordinary report\nxxRESET\nCONFIRM RESET\n",0);
+  send("123456789012345678901234567890123RESET\nCONFIRM RESET\n",1);
+  assert(actions.empty());
+  send("RESET\r\n",100);send("CONFIRM RESET\n",30100);
+  send("RESET\nn\nCONFIRM RESET\n",30101);
+  send("RESET\n",UINT32_MAX-10);send("CONFIRM RESET\r\n",20);
+  send("CONFIRM RESET\nL255,3,10\nL0,0\nT65536\np4",21);
+  cmds.idle(500,emit);
+  assert(actions=="??n?!Lp");
+  std::cout<<"PASS: serial reset requires two complete commands, expires and cancels safely\n";
+}
+
 int main() {
+  serialTests();
   configTests();
   writeTests();
   readSpanTests();

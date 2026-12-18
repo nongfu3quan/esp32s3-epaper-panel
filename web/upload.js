@@ -1,7 +1,7 @@
 'use strict';
 // 上传：本机裁切、灰度、打包成 800×480 的 8 位 BMP，设备只收成品。
-// 20 档反射率表由设备下发（/api/ref）：取不到就不让传，免得预览和屏上不是一回事。
-let REF=null,SHDW=1.2,MODE=0,IMGS=[],iBusy=false;
+// 档位曲线与逐行校准表由设备下发，灰阶预览只改变显示，不改上传的 BMP。
+let REF=null,SHDW=1.2,MODE=0,ROW_LUT=null,IMGS=[],iBusy=false;
 let cropItem=null,cropK=1,cropX=0,cropY=0,grayPreview=false;
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const pad2=n=>String(n).padStart(2,'0');
@@ -11,11 +11,32 @@ function refLoad() {
   request('/api/ref').then(o=>{
     if(!o?.ref||o.ref.length<2)return;
     REF=o.ref;if(o.shadow)SHDW=o.shadow;MODE=o.mode!=null?+o.mode:(o.pm?1:0);
-    for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev({g:it.g,...iStat(it.g)});
+    ROW_LUT=buildRowLut(o);
+    for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev({g:it.g});
     renderQueue();
   }).catch(()=>{});
 }
-// 与固件 imgLoad 相同的线性分档：L=v/255 直接比档位中值，再映射到反射率（2026-12-16 起不再做 2%/99% 拉伸）
+// 用与 imgRowMap 相同的单精度插值，阈值相等时取较暗档。
+function buildRowLut(o) {
+  const n=o.ref.length,hex=o.bands;
+  if(!hex||hex.length!==24*n*2||!(/^[0-9a-f]+$/i.test(hex))||
+     o.gray?.length!==n||!(o.white>o.black))return null;
+  const bands=Uint8Array.from(hex.match(/../g),v=>parseInt(v,16));
+  const lut=new Uint8Array(480*256),thr=new Float32Array(n-1);
+  const f=Math.fround,scale=f(255/(o.white-o.black));
+  for(let y=0;y<480;y++){
+    const p=Math.max(0,Math.min(23,f((y-9)/20))),j=Math.floor(p),fr=f(p-j);
+    const a=j*n,b=Math.min(j+1,23)*n;
+    const at=k=>f(f(bands[a+k]*f(1-fr))+f(bands[b+k]*fr));
+    for(let k=0;k<n-1;k++)thr[k]=f(f(f(at(k)+at(k+1))*0.5-o.black)*scale);
+    for(let v=0,k=0;v<256;v++){
+      while(k<n-1&&v>thr[k])k++;
+      lut[y*256+v]=o.gray[k];
+    }
+  }
+  return lut;
+}
+// 旧固件没有 bands，保留原来的整屏表。
 function iLut() {
   if(!REF)return null;
   const n=REF.length-1,cut=[],lut=new Uint8Array(256);
@@ -30,18 +51,15 @@ function iLut() {
   }
   return lut;
 }
-function iStat(g) {
-  const h=new Uint32Array(256),total=g.length;
-  let c=0,lo=0,hi=255,got=false;
-  for(let i=0;i<total;i++)h[g[i]]++;
-  const low=(total*2/100)|0,high=(total*99/100)|0;
-  for(let i=0;i<256;i++) {
-    c+=h[i];
-    if(!got&&c>=low){lo=i;got=true}
-    if(c>=high){hi=i;break}
+function applyGray(g,d) {
+  const lut=ROW_LUT||iLut();
+  for(let y=0,i=0;y<480;y++){
+    const offset=ROW_LUT?y*256:0;
+    for(let x=0;x<800;x++,i++){
+      const v=lut[offset+g[i]];
+      d[i*4]=d[i*4+1]=d[i*4+2]=v;d[i*4+3]=255;
+    }
   }
-  if(hi<=lo){lo=0;hi=255}
-  return {lo,hi};
 }
 // 初始裁切：短边铺满 800×480，按锚点决定多余的那一边靠哪
 function iFit(it) {
@@ -57,15 +75,13 @@ function iCrop(it) {
   x.drawImage(it.bm,it.cx,it.cy,it.bm.width*it.ck,it.bm.height*it.ck);
   const d=x.getImageData(0,0,800,480).data,g=new Uint8Array(384000);
   for(let i=0,v=0;i<d.length;i+=4)g[v++]=(d[i]*30+d[i+1]*59+d[i+2]*11)/100|0;
-  const st=iStat(g);
-  return {g,lo:st.lo,hi:st.hi};
+  return {g};
 }
 function iPrev(cv) {
-  const lut=iLut();
-  if(!lut)return '';
+  if(!REF)return '';
   const c=document.createElement('canvas');c.width=800;c.height=480;
   const x=c.getContext('2d'),im=x.createImageData(800,480),d=im.data;
-  for(let i=0;i<384000;i++){const y=lut[cv.g[i]];d[i*4]=y;d[i*4+1]=y;d[i*4+2]=y;d[i*4+3]=255}
+  applyGray(cv.g,d);
   x.putImageData(im,0,0);
   const s=document.createElement('canvas');s.width=200;s.height=120;
   s.getContext('2d').drawImage(c,0,0,200,120);
@@ -183,8 +199,7 @@ function cdraw() {
     const im=x.getImageData(0,0,800,480),d=im.data;
     const g=new Uint8Array(384000);
     for(let i=0;i<g.length;i++)g[i]=(d[4*i]*30+d[4*i+1]*59+d[4*i+2]*11)/100|0;
-    const lut=iLut();
-    for(let i=0;i<g.length;i++)d[i*4]=d[i*4+1]=d[i*4+2]=lut[g[i]];
+    applyGray(g,d);
     x.putImageData(im,0,0);
   }
   const base=Math.max(800/item.bm.width,480/item.bm.height);

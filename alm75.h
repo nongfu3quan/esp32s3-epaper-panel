@@ -1,4 +1,4 @@
-// 黄历页（第 7 页）：接口盒子 cn.apihz.cn/api/time/getday.php 的当日万年历。
+// 日历右侧黄历信息。
 // 只取页面要用的字段，落一份按日的文本缓存到 SD（/alm.txt），当天不再联网。
 #pragma once
 #include <math.h>
@@ -19,11 +19,8 @@ struct AlmData {
   char wuxing[20]  = "";     // 石榴木
   char xiu[28]     = "";     // 房宿（吉）
   char shengxiao[40] = "";   // 鸡日 · 射手座
-  char pengzu[72]  = "";     // 辛不合酱主人不尝　酉不宴客醉坐颠狂
   char yi[200]     = "";     // 空格分隔的词条
   char ji[200]     = "";
-  char jishen[96]  = "";
-  char xiongsha[96] = "";
 };
 
 #define ALM_DIR    "/alm"
@@ -83,12 +80,8 @@ static bool almParse(JsonDocument& doc, AlmData& A)
            (const char*)(doc["XIU"] | ""), (const char*)(doc["XIULUCK"] | ""));
   snprintf(A.shengxiao, sizeof(A.shengxiao), "%s日 · %s",
            (const char*)(doc["DAYSHENGXIAO"] | ""), (const char*)(doc["xingzuo"] | ""));
-  snprintf(A.pengzu, sizeof(A.pengzu), "%s　%s",
-           (const char*)(doc["PENGZUGAN"] | ""), (const char*)(doc["PENGZUZHI"] | ""));
   almJoin(doc["yi"] | "", A.yi, sizeof(A.yi));
   almJoin(doc["ji"] | "", A.ji, sizeof(A.ji));
-  almJoin(doc["DAYJISHEN"] | "", A.jishen, sizeof(A.jishen));
-  almJoin(doc["DAYXIONGSHA"] | "", A.xiongsha, sizeof(A.xiongsha));
   almJieqi(doc, A);
   A.ok = true;
   return true;
@@ -118,10 +111,10 @@ static bool almSave(const AlmData& A)
   String content;
   if (!content.reserve(sizeof(A) + 64)) return false;
   content += head; content += '\n';
-  const char* v[15] = {A.nyue, A.nri, A.gz, A.jieqi, A.zhishen, A.jianchu, A.chong,
-                       A.wuxing, A.xiu, A.shengxiao, A.pengzu, A.yi, A.ji,
-                       A.jishen, A.xiongsha};
-  for (int i = 0; i < 15; i++) { content += v[i]; content += '\n'; }
+  // 旧缓存的第 11、14、15 栏已停用。保留占位行，旧固件仍能按原顺序读取。
+  const char* v[] = {A.nyue, A.nri, A.gz, A.jieqi, A.zhishen, A.jianchu, A.chong,
+                     A.wuxing, A.xiu, A.shengxiao, "", A.yi, A.ji, "", ""};
+  for (const char* field : v) { content += field; content += '\n'; }
   return replaceFile(SD, ALM_CACHE, "/alm.tmp", "/alm.bak",
                      (const uint8_t*)content.c_str(), content.length());
 }
@@ -136,26 +129,26 @@ static bool almLoad(AlmData& A, int y, int m, int d)
   String head = f.readStringUntil('\n');
   if (sscanf(head.c_str(), "%d %d %d", &fy, &fm, &fd) != 3) { f.close(); return false; }
   if (fy != y || fm != m || fd != d) { f.close(); return false; }   // 不是今天的，作废
-  A.y = fy; A.m = fm; A.d = fd;
-  char* dst[14] = {A.nyue, A.nri, A.gz, A.jieqi, A.zhishen, A.jianchu, A.chong,
-                   A.wuxing, A.xiu, A.shengxiao, A.pengzu, A.yi, A.ji,
-                   nullptr};
-  size_t cap[14] = {sizeof(A.nyue), sizeof(A.nri), sizeof(A.gz), sizeof(A.jieqi), sizeof(A.zhishen),
-                    sizeof(A.jianchu), sizeof(A.chong), sizeof(A.wuxing), sizeof(A.xiu),
-                    sizeof(A.shengxiao), sizeof(A.pengzu), sizeof(A.yi), sizeof(A.ji), 0};
-  for (int i = 0; dst[i]; i++) {
+  AlmData cached{};
+  cached.y = fy; cached.m = fm; cached.d = fd;
+  auto readField = [&](auto& field) {
     if (!f.available()) return false;
     String ln = f.readStringUntil('\n');
     ln.trim();
-    snprintf(dst[i], cap[i], "%s", ln.c_str());
-  }
-  A.jishen[0] = 0; A.xiongsha[0] = 0;
-  if (!f.available()) return false;
-  String jl = f.readStringUntil('\n'); jl.trim();
-  if (!f.available()) return false;
-  String xl = f.readStringUntil('\n'); xl.trim();
-  snprintf(A.jishen, sizeof(A.jishen), "%s", jl.c_str());
-  snprintf(A.xiongsha, sizeof(A.xiongsha), "%s", xl.c_str());
+    copyUtf8(field, sizeof(field), ln.c_str());
+    return true;
+  };
+  auto skipField = [&]() {
+    if (!f.available()) return false;
+    f.readStringUntil('\n');
+    return true;
+  };
+  if (!readField(cached.nyue) || !readField(cached.nri) || !readField(cached.gz) ||
+      !readField(cached.jieqi) || !readField(cached.zhishen) || !readField(cached.jianchu) ||
+      !readField(cached.chong) || !readField(cached.wuxing) || !readField(cached.xiu) ||
+      !readField(cached.shengxiao) || !skipField() || !readField(cached.yi) ||
+      !readField(cached.ji) || !skipField() || !skipField()) return false;
+  A = cached;
   f.close();
   A.ok = true;
   Serial.printf("alm: cache hit %d-%d-%d\n", y, m, d);
@@ -168,7 +161,7 @@ static bool almEnsure(AlmData& A, const struct tm& t)
   int y = t.tm_year + 1900, m = t.tm_mon + 1, d = t.tm_mday;
   if (A.ok && A.y == y && A.m == m && A.d == d) return true;
   if (almLoad(A, y, m, d)) return true;
-  if (WiFi.status() != WL_CONNECTED) wifiJoin(10);
+  if (WiFi.status() != WL_CONNECTED) return false;
   if (!almFetch(A)) { A.ok = false; return false; }
   almSave(A);
   return true;

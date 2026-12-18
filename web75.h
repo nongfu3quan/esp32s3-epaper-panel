@@ -81,7 +81,7 @@ static size_t encodePhoto(uint8_t* f)
   for (int y = 0; y < PREV_H; ++y) {
     uint8_t* row = f + BMP_HDR + size_t(PREV_H - 1 - y) * PREV_W;
     const uint8_t* src = gImgLv + size_t(y * 2) * IMG_W;
-    for (int x = 0; x < PREV_W; ++x) row[x] = bmpReflect(src[x * 2], imgRefTable(), IMG_NLV);
+    for (int x = 0; x < PREV_W; ++x) row[x] = imgReflect(src[x * 2]);
   }
   return SNAP_MAX;
 }
@@ -494,7 +494,7 @@ static void handleImgEvery()
 }
 
 // ---------------------------------------------------------------- 缩略图墙
-// 160×96 灰度缩略图，按与整张照片相同的直方图和中点量化。
+// 160×96 和 400×240 预览均按采样点在原图中的行号分档。
 #define TH_W 160
 #define TH_H 96
 
@@ -507,6 +507,10 @@ static uint8_t  gThCacheSlot = 0;
 
 static int thCacheFind(const String& nm)
 {
+  if (gThumbReset.exchange(false)) {
+    for (auto& name : gThCacheName) name = "";
+    gThCacheSlot = 0;
+  }
   for (int i = 0; i < THC_N; i++)
     if (gThCache[i] && gThCacheName[i].equalsIgnoreCase(nm)) return i;
   return -1;
@@ -534,6 +538,7 @@ static void handleThumb()
   String nm = web.arg("name");
   if (!imgIsBmp(nm)) { web.send(400, "text/plain", "bad name"); return; }
 
+  web.sendHeader("Cache-Control", "no-store");
   const bool large = web.arg("large") == "1";
   const int w = large ? PREV_W : TH_W, h = large ? PREV_H : TH_H;
   const size_t tot = (size_t)w * h;
@@ -552,19 +557,16 @@ static void handleThumb()
   if (!gShotSend) gShotSend = (uint8_t*)heap_caps_malloc(SNAP_MAX, MALLOC_CAP_SPIRAM);
   if (!gShotSend) { web.send(507, "text/plain", "no psram"); return; }
   uint8_t* g = gShotSend + BMP_HDR;
-  static uint32_t hist[256];
+  const int step = large ? 2 : 5;
   bool unavailable = false;
-  if (!imgDecodeFile(String(IMG_DIR) + "/" + nm, g, large ? 2 : 5, hist, &unavailable)) {
+  if (!imgDecodeFile(String(IMG_DIR) + "/" + nm, g, step, &unavailable)) {
     if (unavailable) {
       web.sendHeader("Retry-After", "1");
       web.send(503, "text/plain", "SD busy");
     } else web.send(400, "text/plain", "invalid BMP");
     return;
   }
-  uint8_t lut[256];
-  bmpLevelLut(hist, IMG_W * IMG_H, imgRefTable(), IMG_NLV, IMG_SHADOW, lut);
-  for (int v = 0; v < 256; ++v) lut[v] = bmpReflect(lut[v], imgRefTable(), IMG_NLV);
-  for (size_t i = 0; i < tot; ++i) g[i] = lut[g[i]];
+  for (int y = 0; y < h; ++y) imgPreviewRow(y * step, g + (size_t)y * w, w);
 
   // 就地上下翻：BMP 正高度要求底行在前（g 是图上缘在前）
   for (int a = 0, z = h - 1; a < z; a++, z--) {
@@ -580,11 +582,12 @@ static void handleThumb()
 }
 
 // 档位反射率表 / 每轮帧数下发给网页：网页上传预览必须和板子用同一份，
-// 以前 JS 里硬编码了 25 个 float，改档位就分叉
 static void handleRef()
 {
   const float* ref = imgRefTable();
-  String o = "{\"ref\":[";
+  String o;
+  if (!o.reserve(6400)) { web.send(503, "text/plain", "memory busy"); return; }
+  o = "{\"ref\":[";
   char f[16];
   for (int i = 0; i <= IMG_NLV; i++) {
     snprintf(f, sizeof(f), i ? ",%.4f" : "%.4f", ref[i]);
@@ -601,7 +604,22 @@ static void handleRef()
   snprintf(f, sizeof(f), ",\"mode\":%d,\"pm\":", (int)IMG_MAP_MODE);
   o += f;
   o += IMG_MAP_MODE == 1 ? "1" : "0";
-  o += "}";
+  // The upload editor expands these measured bands once, not once per frame.
+  o += ",\"bands\":\"";
+  const char* hex = "0123456789abcdef";
+  for (const auto& row : IMG_ROW_F) for (uint8_t v : row) {
+    o += hex[v >> 4]; o += hex[v & 15];
+  }
+  o += "\",\"black\":";
+  o += (int)IMG_ROW_B;
+  o += ",\"white\":";
+  o += (int)IMG_ROW_W;
+  o += ",\"gray\":[";
+  for (int k = 0; k <= IMG_NLV; ++k) {
+    if (k) o += ',';
+    o += (int)imgReflect(k);
+  }
+  o += "]}";
   web.send(200, "application/json", o);
 }
 

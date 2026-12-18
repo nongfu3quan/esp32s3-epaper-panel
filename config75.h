@@ -1,7 +1,4 @@
-// Runtime settings. /config.json on the card is the only place they live:
-// 以前这里还从 NVS 读一份（cfgLoad 里的 8 行 prefs.get*），但全工程除了串口 'R' 的
-// prefs.clear() 之外没有任何一处写 NVS——那一份读到的是旧固件残留值，会静默盖掉
-// 编译默认值，属于纯死路，已删。
+// Runtime settings are read only from /config.json on the SD card.
 #pragma once
 #include <SD.h>
 #include <ArduinoJson.h>
@@ -65,8 +62,7 @@ static bool cfgSaveSd()
                      (const uint8_t*)s.c_str(), n);
 }
 
-// 恢复出厂：删掉卡上的配置，重启后回到编译默认值（原来这条走 prefs.clear()，
-// 但 NVS 已经不是配置来源了，清了也不生效）
+// Called only after explicit serial confirmation.
 static bool cfgFactoryReset()
 {
   SdGuard guard;

@@ -32,6 +32,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Scheduler compilation failed.' }
     & ./.test/schedule.exe
     if ($LASTEXITCODE -ne 0) { throw 'Scheduler tests failed.' }
+    # Exercise market parsing and failure recovery against deterministic, offline data.
+    $net = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/net75.h'))
+    $ft = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/ft75.cpp'))
+    $market = $net.Substring($net.IndexOf('enum { TS_IDX'))
+    $font = [regex]::Match($ft, '(?ms)^bool ftReady\(\).*?^bool ftInit\(\).*?^}').Value
+    $svc = [regex]::Match($ino, '(?ms)^static inline void svcTick\(\).*?^}').Value
+    if (-not $font -or -not $svc) { throw 'Missing font or app service functions.' }
+    Set-Content -LiteralPath '.test/market.inc' -Encoding UTF8 -Value $market
+    Set-Content -LiteralPath '.test/font.inc' -Encoding UTF8 -Value $font
+    Set-Content -LiteralPath '.test/svc.inc' -Encoding UTF8 -Value $svc
+    & g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -finput-charset=UTF-8 "-I$ArduinoJson" -IGDEY075Z08_Standalone -I.test tests/repair.cpp -o .test/repair.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery test compilation failed.' }
+    & ./.test/repair.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery tests failed.' }
     & node tests/console.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Console tests failed.' }
     & node tests/check-sd.mjs

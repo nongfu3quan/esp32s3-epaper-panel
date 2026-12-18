@@ -51,32 +51,6 @@ static inline uint8_t bmpLuma(uint8_t b, uint8_t g, uint8_t r)
   return (uint8_t)(((uint32_t)r * 30 + (uint32_t)g * 59 + (uint32_t)b * 11) / 100);
 }
 
-// 灰度 → (nlv+1) 级映射表：L = v/255 直接和 ref 的 nlv 个中点比。
-// 2026-12-16 起不做 2%/99% 直方图拉伸，也不按图的内容重标：线性口径才和实测反射率表对得上。
-// hist/total 仍保留在签名里（调用方要统计直方图），分档不再看它们。
-// shadow > 1 时只压暗部（L<0.5 段加 gamma），中点和高光不动；IMG_SHADOW=1.0 时就是纯线性。
-// IMG_MAP_MODE=1 时先做 L = ref[0]+(ref[nlv]-ref[0])*L 再分档（B 版）；
-// 0 为旧的 A 版；2 直接用实拍校准表的边界（C 版）。
-static void bmpLevelLut(const uint32_t* hist, uint32_t total, const float* ref, int nlv,
-                        float shadow, uint8_t* out256)
-{
-  (void)hist;
-  (void)total;
-  if (nlv > 96) nlv = 96;      // 73 档（74 级）方案：上限从 64 放宽
-  float cuts[96];
-  for (int i = 0; i < nlv; i++) cuts[i] = (ref[i] + ref[i + 1]) * 0.5f;
-  for (int v = 0; v < 256; v++) {
-    float L = (float)v / 255.0f;
-    if (shadow > 1.0f && L < 0.5f) L = 0.5f * powf(L / 0.5f, shadow);
-#if IMG_MAP_MODE == 1   // B 版：先把 L 摊到面板可达的反射率区间，再按中点分档
-    L = ref[0] + (ref[nlv] - ref[0]) * L;
-#endif
-    int lvl = 0;
-    for (int i = 0; i < nlv; i++) if (L >= cuts[i]) lvl = i + 1;
-    out256[v] = (uint8_t)lvl;
-  }
-}
-
 // 写 BMP 头（含 256 阶灰调色板），共 BMP_HDR 字节；像素区由调用方跟在后面填
 #define BMP_HDR 1078
 static void bmpHeader(uint8_t* b, uint32_t w, uint32_t h, uint32_t pixBytes)
@@ -125,10 +99,10 @@ static bool bmpReadSpan(uint32_t off, uint8_t* buf, uint32_t n, Reader read, Exp
 }
 
 // readAt(offset, dst, bytes) 负责短读重试。step=1 原图，2 大图，5 缩略图。
-// 三者都用所有像素统计直方图，正序 / 倒序 BMP 的采样位置也完全相同。
+// 正序 / 倒序 BMP 使用相同的原图坐标。
 template<class ReadAt>
 static bool bmpDecode(const BmpInfo& b, ReadAt readAt, uint8_t* buf, size_t capacity,
-                      uint8_t* out, int step, uint32_t (&hist)[256])
+                      uint8_t* out, int step)
 {
   if (!b.ok || !buf || !out || !b.rowB || capacity < b.rowB || step < 1) return false;
   const int height = b.h < 0 ? -b.h : b.h;
@@ -141,7 +115,6 @@ static bool bmpDecode(const BmpInfo& b, ReadAt readAt, uint8_t* buf, size_t capa
       pal[i] = bmpLuma(p[0], p[1], p[2]);
     }
   }
-  memset(hist, 0, sizeof(hist));
   int chunk = (int)(capacity / b.rowB);
   for (int y = 0; y < height; y += chunk) {
     int count = height - y < chunk ? height - y : chunk;
@@ -160,17 +133,11 @@ static bool bmpDecode(const BmpInfo& b, ReadAt readAt, uint8_t* buf, size_t capa
           v = bmpLuma(src[0], src[1], src[2]);
           src += 3;
         }
-        ++hist[v];
         if (dst && x == sample) { *dst++ = v; sample += step; }
       }
     }
   }
   return true;
-}
-
-static inline uint8_t bmpReflect(uint8_t level, const float* ref, int nlv)
-{
-  return (uint8_t)(ref[level < nlv ? level : nlv] * 255.0f + 0.5f);
 }
 
 // 每轮只给旧平面加上本轮退出的像素。首轮旧平面全零，纸白始终不进两个平面。

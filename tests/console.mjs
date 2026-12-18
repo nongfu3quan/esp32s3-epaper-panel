@@ -186,6 +186,9 @@ const lev=readFileSync(new URL('levels75.h',root),'utf8');
 const mode=+(lev.match(/IMG_MAP_MODE (\d+)/)||[0,0])[1];
 const refs=lev.match(new RegExp((mode===2?'IMG_REF_MEAS':'IMG_REF')+'\\[\\d+\\] = \\{([^}]+)\\}'))[1]
   .split(',').map(v=>parseFloat(v));
+const bands=lev.match(/IMG_ROW_F\[24\]\[86\] = \{([^]*?)\};/)[1].match(/\d+/g)
+  .map(v=>Number(v).toString(16).padStart(2,'0')).join('');
+const calibration={ref:refs,shadow:1,mode:2,pm:0,bands,black:18,white:169,gray:refs.map(v=>Math.round(v*255))};
 const requests=[];const thumbSet=new Set();const thumbsOf=()=>thumbSet.size;
 let failNext=false,galleryBusy=false,galleryFault='',conflict=false;
 const shotCount=()=>requests.filter(r=>r.url.startsWith('/api/shot')).length;
@@ -202,7 +205,7 @@ class FakeImage extends Node{
 async function fetch(url,opts){
   requests.push({url,opts});
   if(failNext){failNext=false;return new Response('SD busy',{status:503})}
-  if(url==='/api/ref')return Response.json({ref:refs,shadow:1,mode:2,pm:0});
+  if(url==='/api/ref')return Response.json(calibration);
   if(url.startsWith('/api/thumb?'))return new Response(new Uint8Array(97078));
   if(url==='/api/state')return Response.json({...state});
   if(url.startsWith('/api/pages?')){
@@ -477,9 +480,15 @@ assert.equal(packed.readUInt32LE(10),1078);
 assert.equal(packed.readUInt16LE(28),8);
 for(let y=0;y<480;y++)
   assert.deepEqual(packed.subarray(1078+y*800,1078+(y+1)*800),Buffer.from(gray.subarray((479-y)*800,(480-y)*800)));
-const {lo,hi}=ctx.iStat(gray);
-assert.equal(lo,5);assert.equal(hi,253);
-const lut=ctx.iLut(lo,hi);
+const rowLut=ctx.buildRowLut(calibration);
+assert.equal(rowLut.length,480*256);
+const expectedGray=readFileSync(new URL('../.test/preview.bin',import.meta.url));
+assert(Buffer.from(rowLut).equals(expectedGray),'上传预览必须逐行匹配固件');
+const rgba=new Uint8Array(384000*4);
+ctx.applyGray(gray,rgba);
+for(let i=0;i<384000;i++)assert.equal(rgba[i*4],expectedGray[Math.floor(i/800)*256+gray[i]]);
+assert.equal(ctx.buildRowLut({ref:refs}),null);
+const lut=ctx.iLut();
 assert.equal(lut[0],Math.round(refs[0]*255));
 assert.equal(lut[255],Math.round(refs.at(-1)*255));
 assert(lut.every((v,i)=>i===0||v>=lut[i-1]),'灰度映射必须单调');
@@ -498,7 +507,7 @@ await ctx.putItem(other,0,taken);
 assert.equal(other.target,'01_img_5.bmp');
 assert.deepEqual(requests.slice(-2).map(r=>r.opts.headers['X-Name']),['01_img_4.bmp','01_img_5.bmp']);
 assert(requests.slice(-2).every(r=>r.opts.headers['X-Create-Only']==='1'));
-console.log('PASS: 浏览器 BMP 尺寸/行序、线性分档、38 档映射单调');
+console.log('PASS: 浏览器 BMP 尺寸/行序、逐行校准、86 级灰阶预览与 C++ 完全一致');
 console.log('ALL PASS: 控制台交互测试');
 
 

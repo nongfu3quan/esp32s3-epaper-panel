@@ -1,9 +1,5 @@
 // img75.h — SD 图片页：从 /img 里随机取一张 800x480 BMP，用 86 级（85 轮）满幅单帧脉冲累积推上屏。
-// 顺序和 PC 端 photo_gray20.py 一致：
-//   三色 OTP 全刷清场 ~26 s（同时清残影）→ 85 轮短脉冲叠加，第 j 轮只在"至少要 j 档深"的像素上再推一遍。
-// 每轮固定 1 帧，驱动电压 VDH 从 0x3F 降到 0x2F（每帧能量约减半，2026-12-17 桥接实测）：
-//   85 轮 × 1 帧，台阶 ~2.5 灰，暗部渐变不出明显等值线条纹；中间调 R-G 仅 +25（弱脉冲版 +39）；
-//   代价是驱动时间变长（37 轮 → 85 轮）。单次长脉冲会在档位交界留白线，累积小脉冲不会。
+// 三色 OTP 全刷清场，随后 85 轮 × 1 帧，VDH 0x3F；各行按实测表选档。
 //
 // SD 卡目录约定：/img/xxx.bmp，800x480，8 位灰度或 24 位真彩（PC 端 make_sdimg.py 负责转换）
 #pragma once
@@ -27,6 +23,8 @@ static uint8_t* gImgOld = nullptr;   // 48000 字节：本轮不再驱动的有�
 // 网页只读进度，0 空闲，1 读图，2 清屏，3..87 对应灰阶第 1..85 轮。
 static std::atomic<uint8_t> gPhotoStep{0};
 static GalleryIndex gGallery;
+// Only the web task owns thumbnail names and buffers. A remount requests invalidation.
+static std::atomic<bool> gThumbReset{false};
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
 // 固定哪张是配置项（cfg.imgFix，落盘），这里不再存一份内存副本：
 // 原来 gImgForce 和它说的是同一件事，重启后内存那份就丢，网页还显示“已固定”。
@@ -54,6 +52,7 @@ static bool imgRemount()
   sdLogClose();
   ftCloseSd();
   gGallery.changed();
+  gThumbReset = true;
   SD.end();
   sdOk = false;
   delay(120);
@@ -89,7 +88,7 @@ static String imgPick(const String* bad = nullptr, int nbad = 0)
 static constexpr int IMG_CH_ROWS = 16;
 static uint8_t* gImgChunk = nullptr;
 
-static bool imgDecodeFile(const String& path, uint8_t* dst, int step, uint32_t (&hist)[256],
+static bool imgDecodeFile(const String& path, uint8_t* dst, int step,
                           bool* unavailable = nullptr)
 {
   const bool preview = step > 1;
@@ -97,11 +96,14 @@ static bool imgDecodeFile(const String& path, uint8_t* dst, int step, uint32_t (
   SdGuard guard(preview ? 450 : 20000);
   if (!guard.held || !sdOk) return false;
   const uint32_t start = millis();
-  uint32_t limit = preview ? 1800 : 15000;
+  // A single stalled SD transaction can take ~3 s even at 12.5 MHz. Keep
+  // the short lock wait, but leave time for the bounded block retry.
+  uint32_t limit = preview ? 4200U : 15000U;
+  unsigned retries = 0;
   auto expired = [&]() { return uint32_t(millis() - start) >= limit; };
   File f;
   auto read = [&](uint32_t off, uint8_t* buf, uint32_t n, unsigned retry) {
-    if (retry) { f.close(); delay(12); }
+    if (retry) { ++retries; f.close(); delay(12); }
     if (!f) f = SD.open(path, FILE_READ);
     if (!f || expired()) return false;
     if (f.position() != off && !f.seek(off)) return false;
@@ -109,6 +111,8 @@ static bool imgDecodeFile(const String& path, uint8_t* dst, int step, uint32_t (
   };
   auto readAt = [&](uint32_t off, uint8_t* buf, uint32_t n) {
     const bool ok = bmpReadSpan(off, buf, n, read, expired);
+    if (!ok) Serial.printf("img: read failed offset=%lu elapsed=%lums retries=%u deadline=%d\n",
+                           (unsigned long)off, (unsigned long)(millis() - start), retries, (int)expired());
     if (unavailable) *unavailable = !ok;
     if (ok && !preview) beat();
     return ok;
@@ -119,18 +123,20 @@ static bool imgDecodeFile(const String& path, uint8_t* dst, int step, uint32_t (
   if (!bi.ok) return false;
   if (preview) {
     // 允许较低档位和 24 位照片完成传输，同时留出响应下一次状态查询的机会。
-    const uint32_t allowance = 1400U + 12U * bi.rowB * IMG_H / sdKHz;
+    const uint32_t allowance = limit + 12U * bi.rowB * IMG_H / sdKHz;
     limit = allowance < 10000U ? allowance : 10000U;
   }
   constexpr size_t cap = (size_t)IMG_W * 3 * IMG_CH_ROWS;
   if (!gImgChunk) gImgChunk = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  return bmpDecode(bi, readAt, gImgChunk, bi.rowB * IMG_CH_ROWS, dst, step, hist);
+  const bool decoded = bmpDecode(bi, readAt, gImgChunk, bi.rowB * IMG_CH_ROWS, dst, step);
+  if (decoded && (retries || millis() - start > 1750U))
+    Serial.printf("img: decoded step=%d in %lums retries=%u\n", step, (unsigned long)(millis() - start), retries);
+  return decoded;
 }
 
 static bool imgLoad(const String& path)
 {
-  uint32_t hist[256];
-  if (!imgDecodeFile(path, gImgLv, 1, hist)) return false;
+  if (!imgDecodeFile(path, gImgLv, 1)) return false;
   // 逐行带实测响应选档（levels75.h IMG_ROW_F）：同一档在屏顶偏黑、屏底偏白，整屏一张阈值表对不上。
   uint8_t map[256];
   for (int y = 0; y < IMG_H; ++y) {

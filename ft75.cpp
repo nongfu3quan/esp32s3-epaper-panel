@@ -68,6 +68,10 @@ static const char* gFontPath[2] = {nullptr, nullptr};
 uint32_t gFtSdReads = 0;
 uint32_t gFtGlyphLoads = 0;
 
+// Block repeated attempts from glyph lookups until the retry interval or a remount.
+static bool gRetryPending = false;
+static uint32_t gFailedAt = 0;
+
 // SD.end() 前收掉两个长期开着的文件，下一次缺页才重新开。
 void ftCloseSd()
 {
@@ -76,6 +80,7 @@ void ftCloseSd()
     gFileOpen[id] = false;
   }
   if (pages) pages->index.clear();
+  gRetryPending = false;
 }
 
 static bool loadBlock(int fileId, uint32_t idx, PBlock** out)
@@ -149,7 +154,6 @@ static FT_MemoryRec_ gMem;
 static FT_StreamRec_ gStream[2];
 static bool          gOk = false;
 static bool          gGrayRender = false;   // CFF(OTF) 不支持 MONO 目标：出灰度再二值化
-static bool          gTried = false;
 static bool          gBold = false;
 static PutPixelFn    gPut = nullptr;
 
@@ -217,6 +221,7 @@ static bool openFace(int id, const char* const* names, int n)
                     pass ? "" : " -> sd remount + retry");
       gFile[id].close();
       gFileOpen[id] = false;
+      gFace[id] = nullptr;
       if (pages) pages->index.clear();
     }
     // 整轮都没开起来：可能是 SD 读坏块（err=85 就是 CFF 头读坏），重挂载再试一次
@@ -228,17 +233,40 @@ static bool openFace(int id, const char* const* names, int n)
   return false;
 }
 
+bool ftReady() { return gOk; }
+
+static bool ftInitFailed()
+{
+  // FT_Done_Library releases faces too, including a bold face opened before the error.
+  if (gLib) FT_Done_Library(gLib);
+  gLib = nullptr;
+  ftCloseSd();
+  for (int id = 0; id < 2; ++id) {
+    gFace[id] = nullptr;
+    gFontPath[id] = nullptr;
+  }
+  gGrayRender = gBold = false;
+  gFailedAt = millis();
+  gRetryPending = true;
+  return false;
+}
+
 bool ftInit()
 {
   if (gOk) return true;
-  if (gTried) return false;
-  gTried = true;
+  if (gRetryPending && uint32_t(millis() - gFailedAt) < 30000U) return false;
+  SdGuard guard;
+  if (!guard.held) {
+    gFailedAt = millis();
+    gRetryPending = true;
+    return false;
+  }
 
   gMem.user = nullptr;
   gMem.alloc = memAlloc;
   gMem.free = memFree;
   gMem.realloc = memRealloc;
-  if (FT_New_Library(&gMem, &gLib)) { Serial.println("ft: New_Library FAIL"); return false; }
+  if (FT_New_Library(&gMem, &gLib)) { Serial.println("ft: New_Library FAIL"); return ftInitFailed(); }
   FT_Add_Default_Modules(gLib);
 
   // 先开 Bold：它偶尔要 remount，这时候不能有别的字体句柄开着（remount 会让旧句柄静默失效）
@@ -246,8 +274,9 @@ bool ftInit()
     Serial.println("ft: bold face missing, fallback to pseudo bold");
   if (!openFace(0, kFontR, sizeof(kFontR) / sizeof(kFontR[0]))) {
     Serial.println("ft: no usable font on /fonts");
-    return false;
+    return ftInitFailed();
   }
+  gRetryPending = false;
   gOk = true;
   {
     if (FT_Set_Pixel_Sizes(gFace[0], 0, 16)) gGrayRender = true;

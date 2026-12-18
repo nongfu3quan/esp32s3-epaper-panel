@@ -1,6 +1,4 @@
-// Network + data layer: WiFi join, NTP, and the same free endpoints the PC
-// carousel used (open-meteo, Tencent quotes, Binance, Sina metals, chinanews
-// RSS, aa1 time-tx).  No API keys anywhere.
+// Wi-Fi, SNTP, weather, news, quotes and market data.
 #pragma once
 #include <WiFi.h>
 #include <atomic>
@@ -14,6 +12,7 @@ struct WxDay { int code; float hi, lo; int pp; };
 
 struct WxData {
   bool ok = false;
+  int cachedYmd = 0;  // 0 = live, otherwise the date of the SD snapshot
   float temp, feels, rain;
   int hum, wind, pres, code, isDay, aqi;
   char sunrise[6] = "--:--", sunset[6] = "--:--";
@@ -45,6 +44,7 @@ static inline void netBudgetClear() { gNetDeadline = 0; }
 static bool httpGet(const char* url, String& body, const char* referer = nullptr,
                     int timeout = 15000)
 {
+  if (WiFi.status() != WL_CONNECTED) return false;
   int32_t left = netLeft();
   if (left < 1500) {                       // no budget left: give up instead of stalling
     Serial.println("net budget exhausted");
@@ -201,13 +201,16 @@ bool wifiJoin(int secs)
   return false;
 }
 
+static constexpr time_t CLOCK_MIN_TIME = 1700000000;
+static bool validClock(const struct tm& t) { return t.tm_year >= 123; }
+
 bool clockSync()
 {
   configTzTime("CST-8", "ntp.aliyun.com", "cn.pool.ntp.org");
   uint32_t t0 = millis();
   while (millis() - t0 < 20000) {
     time_t now = time(nullptr);
-    if (now >= 1700000000) return true;
+    if (now >= CLOCK_MIN_TIME) return true;
     beat();
     vTaskDelay(pdMS_TO_TICKS(500));
   }
@@ -279,6 +282,7 @@ bool fetchWeather(WxData& w)
     JsonDocument a;
     if (!deserializeJson(a, ab)) w.aqi = a["current"]["european_aqi"].as<int>();
   }
+  w.cachedYmd = 0;
   w.ok = true;
   return true;
 }
@@ -473,6 +477,11 @@ bool fetchQuote(String& out, String* srcOut = nullptr)
   struct tm tmv;
   time_t nowSec = time(nullptr);
   localtime_r(&nowSec, &tmv);
+  if (nowSec < CLOCK_MIN_TIME) {
+    out = LOCAL_QUOTES[random(0, 5)];
+    if (srcOut) *srcOut = "";
+    return false;
+  }
   int slot = quoteSlot(tmv.tm_hour);
 
   int stamp = (tmv.tm_year + 1900) * 10000 + (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
@@ -547,23 +556,20 @@ struct MktTile {
   float pts[288];                       // 分时
   float ko[30], kh[30], kl[30], kc[30]; // 30 日 K
   int n, kn;
-  uint8_t dec, family;
-  bool isK;
+  uint8_t dec;
+  bool isK, stale;
   uint32_t gotMs;
 };
 
-struct TileSpec { uint8_t src, family, dec; const char* code; };
-
-// Yahoo 的 GC=F / SI=F 是 COMEX 主力连续；URL 里 = 必须转义
-static const TileSpec TILE_SPEC[6] = {
-  {TS_IDX, TF_ASHARE, 2, "sh000001"},
-  {TS_IDX, TF_ASHARE, 2, "sz399001"},
-  {TS_IDX, TF_ASHARE, 2, "sh000300"},
-  {TS_YF,  TF_FUT,    2, "GC%3DF"},
-  {TS_YF,  TF_FUT,    2, "SI%3DF"},
-  {TS_OKX, TF_24X7,   0, "BTC-USDT"},
+struct TileSpec { uint8_t src, family, dec; const char *code, *name; };
+static const TileSpec TILE_SPEC[] = {
+  {TS_IDX, TF_ASHARE, 2, "sh000001", "上证指数"},
+  {TS_IDX, TF_ASHARE, 2, "sz399001", "深证成指"},
+  {TS_IDX, TF_ASHARE, 2, "sh000300", "沪深300"},
+  {TS_YF,  TF_FUT,    2, "GC%3DF",   "黄金"},
+  {TS_YF,  TF_FUT,    2, "SI%3DF",   "白银"},
+  {TS_OKX, TF_24X7,   0, "BTC-USDT", "比特币"},
 };
-static const char* TILE_NAMES[6] = {"上证指数", "深证成指", "沪深300", "黄金", "白银", "比特币"};
 
 static std::atomic<bool> gForceLive{false};      // 串口 'm' 打开：忽略交易时段，全部走实时数据（自测用）
 
@@ -611,6 +617,7 @@ static bool tileIdxMinute(MktTile& t, const char* code)
   t.price = q[3].as<float>();
   t.hi = q[33].as<float>();
   t.lo = q[34].as<float>();
+  if (q[32].isNull() || (q[32].is<const char*>() && !*q[32].as<const char*>())) return false;
   t.pct = q[32].as<float>();
   t.isK = false; t.kn = 0;
   return t.prev > 0;
@@ -628,7 +635,8 @@ static bool tileIdxDaily(MktTile& t, const char* code)
   t.kn = 0;
   for (JsonVariant v : arr) {
     JsonArray r = v.as<JsonArray>();
-    if (r.size() < 5 || t.kn >= 30) continue;
+    if (r.size() < 5) return false;
+    if (t.kn >= 30) break;
     t.ko[t.kn] = r[1].as<float>();
     t.kc[t.kn] = r[2].as<float>();
     t.kh[t.kn] = r[3].as<float>();
@@ -641,59 +649,68 @@ static bool tileIdxDaily(MktTile& t, const char* code)
 }
 
 // ---------------------------------------------------------------- okx
-// 手工扫描 [[...],[...]]：OKX 一次给 240 根 5m 线约 34 KB，建 JSON 树太占内存
-static bool tileOkx(MktTile& t, const char* inst, bool daily)
+// 逐根解析，保留最新的 288 根 5 分钟线（含当前未收盘的一根）。
+// 不为整个响应建 JSON 树，也不在 RAM 里再放四份 288 项数组。
+static const char* skipJsonSpace(const char* p)
+{
+  return p + strspn(p, " \r\n\t");
+}
+
+static bool tileOkx(MktTile& t, const char* inst)
 {
   String url = String("https://www.okx.com/api/v5/market/candles?instId=") + inst +
-               (daily ? "&bar=1D&limit=30" : "&bar=5m&limit=240");
+               "&bar=5m&limit=288";
   String body;
   if (!httpGet(url.c_str(), body, nullptr, 15000)) return false;
-
-  int p = body.indexOf("\"data\":[");
-  if (p < 0) return false;
-  p += 8;
-  int cnt = 0, lim = daily ? 30 : 240;
-  static float co[288], ch[288], cl[288], cc[288];      // 静态，避免 1.6 KB 栈数组
-  while (cnt < lim) {
-    int a = body.indexOf('[', (cnt == 0) ? p + 1 : p);
-    if (a < 0) break;
-    int b = body.indexOf(']', a);
-    if (b < 0) break;
-    String seg = body.substring(a + 1, b);
-    float v[5];
-    int k = 0, from = 0;
-    while (k < 5) {
-      int q1 = seg.indexOf('"', from);
-      if (q1 < 0) break;
-      int q2 = seg.indexOf('"', q1 + 1);
-      if (q2 < 0) break;
-      if (k >= 1) v[k] = seg.substring(q1 + 1, q2).toFloat();
-      k++; from = q2 + 1;
+  const char* p = strstr(body.c_str(), "\"data\"");
+  if (!p) return false;
+  p = skipJsonSpace(p + 6);
+  if (*p != ':') return false;
+  p = skipJsonSpace(p + 1);
+  if (*p != '[') return false;
+  const size_t prefix = size_t(p + 1 - body.c_str());
+  p = skipJsonSpace(p + 1); // already at the first (newest) candle
+  constexpr int count = sizeof(t.pts) / sizeof(t.pts[0]);
+  int64_t newer = 0;
+  JsonDocument row;
+  for (int i = 0; i < count; ++i) {
+    if (*p != '[') return false;
+    const char* end = strchr(p, ']');
+    if (!end || deserializeJson(row, p, size_t(end - p + 1))) return false;
+    JsonArray a = row.as<JsonArray>();
+    if (a.size() < 5) return false;
+    const int64_t stamp = a[0].as<int64_t>();
+    if (stamp <= 0 || (i && newer - stamp != 300000)) return false;
+    newer = stamp;
+    const float open = a[1].as<float>(), high = a[2].as<float>();
+    const float low = a[3].as<float>(), close = a[4].as<float>();
+    if (!(low > 0 && low <= open && open <= high && low <= close && close <= high)
+        || !isfinite(high)) return false;
+    t.pts[count - 1 - i] = close;
+    if (i == 0 || high > t.hi) t.hi = high;
+    if (i == 0 || low < t.lo) t.lo = low;
+    t.prev = open;
+    p = skipJsonSpace(end + 1);
+    if (i + 1 < count) {
+      if (*p != ',') return false;
+      p = skipJsonSpace(p + 1);
     }
-    if (k >= 5) { co[cnt] = v[1]; ch[cnt] = v[2]; cl[cnt] = v[3]; cc[cnt] = v[4]; cnt++; }
-    p = b + 1;
   }
-  if (cnt < 3) return false;
-
-  t.n = 0; t.kn = 0;
-  if (daily) {
-    for (int i = cnt - 1; i >= 0 && t.kn < 30; i--) {
-      t.ko[t.kn] = co[i]; t.kh[t.kn] = ch[i]; t.kl[t.kn] = cl[i]; t.kc[t.kn] = cc[i];
-      t.kn++;
-    }
-    tileFinishK(t);
-  } else {
-    for (int i = cnt - 1; i >= 0; i--) t.pts[t.n++] = cc[i];   // 最新在前 -> 正序
-    t.prev = co[cnt - 1];                                      // 24 小时前那根开盘
-    t.price = cc[0];
-    t.hi = ch[0]; t.lo = cl[0];
-    for (int i = 0; i < cnt; i++) {
-      if (ch[i] > t.hi) t.hi = ch[i];
-      if (cl[i] < t.lo) t.lo = cl[i];
-    }
-    t.pct = t.prev > 0 ? (t.price - t.prev) / t.prev * 100.0f : 0;
-    t.isK = false;
-  }
+  if (*p != ']') return false;
+  // OKX can return msg after data. Validate the outer object independently,
+  // replacing only the already checked 288 candles with an empty array.
+  char meta[512];
+  size_t suffix = strlen(p);
+  while (suffix && isspace((unsigned char)p[suffix - 1])) --suffix;
+  if (!suffix || p[suffix - 1] != '}' || prefix + suffix >= sizeof(meta)) return false;
+  memcpy(meta, body.c_str(), prefix);
+  memcpy(meta + prefix, p, suffix);
+  meta[prefix + suffix] = 0;
+  if (deserializeJson(row, meta) || strcmp(row["code"] | "", "0") != 0 ||
+      !row["data"].is<JsonArray>() || row["data"].size() != 0) return false;
+  t.n = count;
+  t.price = t.pts[count - 1];
+  t.pct = (t.price - t.prev) / t.prev * 100.0f;
   return true;
 }
 
@@ -759,7 +776,8 @@ static bool tileYfDaily(MktTile& t, const char* sym)
   JsonArray ao = q["open"].as<JsonArray>(), ah = q["high"].as<JsonArray>();
   JsonArray al = q["low"].as<JsonArray>(),  ac = q["close"].as<JsonArray>();
 
-  int total = min(min(ao.size(), ah.size()), min(al.size(), ac.size()));
+  if (ao.size()!=ah.size() || ao.size()!=al.size() || ao.size()!=ac.size()) return false;
+  int total = (int)ao.size();
   float o[70], h[70], l[70], c[70];
   int got = 0;
   for (int i = 0; i < total && got < 70; i++) {
@@ -782,27 +800,48 @@ static bool tileYfDaily(MktTile& t, const char* sym)
 }
 
 // ---------------------------------------------------------------- refresh
+static bool tileValid(const MktTile& t)
+{
+  if (!(t.prev > 0 && t.price > 0 && t.lo > 0 && t.hi >= t.lo)
+      || !isfinite(t.prev) || !isfinite(t.price) || !isfinite(t.hi) || !isfinite(t.pct))
+    return false;
+  if (t.isK) {
+    if (t.kn < 3 || t.kn > 30) return false;
+    for (int i = 0; i < t.kn; ++i)
+      if (!(t.kl[i] > 0 && t.kl[i] <= t.ko[i] && t.ko[i] <= t.kh[i] &&
+            t.kl[i] <= t.kc[i] && t.kc[i] <= t.kh[i]) || !isfinite(t.kh[i])) return false;
+  } else {
+    if (t.n < 2 || t.n > 288) return false;
+    for (int i = 0; i < t.n; ++i)
+      if (!(t.pts[i] > 0) || !isfinite(t.pts[i])) return false;
+  }
+  return true;
+}
+
 static int marketTilesRefresh(MktTile* tiles, int n, const struct tm& now)
 {
   int done = 0;
-  for (int i = 0; i < n; i++) {
+  for (int i = 0; i < n && i < int(sizeof(TILE_SPEC) / sizeof(TILE_SPEC[0])); ++i) {
     const TileSpec& sp = TILE_SPEC[i];
     MktTile& t = tiles[i];
-    snprintf(t.name, sizeof(t.name), "%s", TILE_NAMES[i]);
-    t.dec = sp.dec;
-    t.family = sp.family;
-
     bool live = tileOpen(sp.family, now);
-    if (!live && t.isK && t.kn > 2 && millis() - t.gotMs < 1800000UL) { done++; continue; }
+    if (!live && !t.stale && t.isK && t.kn > 2 && millis() - t.gotMs < 1800000UL) { done++; continue; }
 
-    bool got = false;
-    if (sp.src == TS_IDX) got = live ? tileIdxMinute(t, sp.code) : tileIdxDaily(t, sp.code);
-    else if (sp.src == TS_OKX) got = tileOkx(t, sp.code, !live);
-    else got = live ? tileYfMinute(t, sp.code) : tileYfDaily(t, sp.code);
-
+    MktTile fresh{};
+    bool got;
+    if (sp.src == TS_IDX) got = live ? tileIdxMinute(fresh, sp.code) : tileIdxDaily(fresh, sp.code);
+    else if (sp.src == TS_OKX) got = tileOkx(fresh, sp.code);
+    else got = live ? tileYfMinute(fresh, sp.code) : tileYfDaily(fresh, sp.code);
+    got = got && tileValid(fresh);
+    if (got) {
+      fresh.gotMs = millis();
+      t = fresh;
+      ++done;
+    } else t.stale = true;
+    snprintf(t.name, sizeof(t.name), "%s", sp.name);
+    t.dec = sp.dec;
     Serial.printf("tile %s %s %s n=%d\n", t.name, live ? "line" : "K",
-                  got ? "ok" : "fail", live ? t.n : t.kn);
-    if (got) { t.gotMs = millis(); done++; }
+                  got ? "ok" : "fail", t.isK ? t.kn : t.n);
     beat();
   }
   return done;
