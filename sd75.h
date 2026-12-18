@@ -14,7 +14,8 @@
 #define SD_MOSI  42   // 48 让给板载 WS2812（原 MOSI 在 48，与 RGB 灯同脚）
 #define SD_MISO  14
 // 优先使用原卡速。挂载成功未必能稳定连续读，载入字库前还要检查实际读速。
-#define SD_FREQ  12500000UL
+// 50 MHz 为 Arduino SD 库的频率上限；ESP32-S3 SPI 硬件分频从 80 MHz 源只能出 40 MHz，实际跑 40 MHz。
+#define SD_FREQ  50000000UL
 #define SD_LOG   "/boot.log"
 #define SD_LOG1  "/boot.log.1"
 #define SD_LOG_MAX  (64UL * 1024UL)    // rotate at 64 KB, two generations = 128 KB cap

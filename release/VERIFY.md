@@ -1,12 +1,13 @@
 # 板载固件归档与校验记录
 
-`release/` 按版本号（SHA-256 前 8 位）保留多个镜像，不再互相覆盖。最新一版 `GDEY075Z08_Standalone-b55a6925.bin` 是板子上正在跑的（2026-12-18 22:04 刷入，`/api/state` 返回 `nlv=85`；2026-12-18 深夜 esptool `verify-flash` 对 0x10000 的 1,792,912 字节逐字节比对通过）。
+`release/` 按版本号（SHA-256 前 8 位）保留多个镜像，不再互相覆盖。最新一版 `GDEY075Z08_Standalone-f1adbcbd.bin` 是板子上正在跑的（2026-12-19 00:54 编译并刷入 app0；`SD_FREQ` 由 12.5 MHz 提到 Arduino SD 库上限 50 MHz，开机探针 `sd: 50000 kHz probe 256 KiB in 148ms`，约 1.73 MB/s）。上一版 `GDEY075Z08_Standalone-b55a6925.bin` 保留同目录可回滚。
 
 ## 版本清单
 
 | 文件 | 大小 (B) | 灰阶方案 | 备注 / 首次入库 |
 | --- | --- | --- | --- |
-| `GDEY075Z08_Standalone-b55a6925.bin` | 1,792,912 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-18 晚，当前板载运行，修复版（串口保护/字体重试/BTC 解析/行情回退等） |
+| `GDEY075Z08_Standalone-f1adbcbd.bin` | 1,792,912 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-19 凌晨，当前板载运行，SD 时钟改到 50 MHz（硬件实际 40 MHz），其余与 b55a6925 相同 |
+| `GDEY075Z08_Standalone-b55a6925.bin` | 1,792,912 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-18 晚，修复版（串口保护/字体重试/BTC 解析/行情回退等），f1adbcbd 前的上一版 |
 | `GDEY075Z08_Standalone-973593ab.bin` | 1,784,144 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-18 晚，六页版式（黄历并入日历），b55a6925 前的上一版 |
 | `GDEY075Z08_Standalone-b9aa93e6.bin` | 1,782,400 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-17 白天，七页版式，`nlv=85` |
 | `GDEY075Z08_Standalone-679d3af8.bin` | 1,782,048 | 74 级 = 73 轮 × 1 帧，VDH 0x2F（弱脉冲） | 2026-12-17 凌晨，`nlv=73`（中间调偏红，被 b9aa93e6 取代） |
@@ -15,6 +16,23 @@
 | `GDEY075Z08_Standalone-9cc4b6a1.bin` | 1,781,840 | 20 档 | 2026-12-15（提交 2032199），旧接口无 `nlv` 字段 |
 
 各镜像的写入位置都是 `0x10000`（app0）：`esptool write-flash -z 0x10000 <bin>`。
+
+## 2026-12-19 凌晨 · f1adbcbd（SD 时钟改到 50 MHz，实际 40 MHz）
+
+| 项目 | 值 |
+| --- | --- |
+| 文件 | `GDEY075Z08_Standalone-f1adbcbd.bin` |
+| 大小 | 1,792,912 B |
+| SHA-256 | `f1adbcbd379ed98e827cc6fe0ddb602be141045b3f97433c4842865b9b911c75` |
+| 写入位置 | `0x10000`（app0） |
+| 写入方式 | esptool `write-flash` @ 460800（COM5），`Hash of data verified.` |
+| 上板核对 | 2026-12-19 00:54 复位启动；串口日志 `sd: 50000 kHz probe 256 KiB in 148ms`、`sd: ok 29830 MB 50000 kHz drive=0`，字体加载与联网后复检均为 148 ms；`/api/state` 返回 `page=0 mode=1 nlv=85 rssi=-47`，亮度调回 53 |
+| 固件指纹 | 与新构建产物逐字节一致（1,792,912 B），与 b55a6925 仅 `sd75.h` 一处常量不同 |
+
+### 本版改动（相对 b55a6925）
+
+- `sd75.h`：`SD_FREQ` 由 `12500000UL` 改为 `50000000UL`（Arduino SD 库频率上限）。ESP32-S3 SPI 时钟源 80 MHz 只能整数分频，`spiFrequencyToClockDiv()` 会取不超过请求值的 40 MHz（80/2），所以实际跑 40 MHz；回退档位仍是 4 MHz / 2 MHz。
+- 其余源码、屏幕驱动、灰阶校准表、页面全部未改。
 
 ## 2026-12-18 深夜 · b55a6925（修复版：串口保护、字体重试、BTC 解析、行情整组回退、逐行灰阶预览）
 
