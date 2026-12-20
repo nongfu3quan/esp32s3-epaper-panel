@@ -14,6 +14,8 @@ void panelBegin()
 {
   SPI.end();
   SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, -1);
+  // 面板 SPI 从 GxEPD2 默认的 4 MHz 提到 10 MHz（驱动内已改成批量 writeBytes）
+  epd.selectSPI(SPI, SPISettings(10000000, MSBFIRST, SPI_MODE0));
   epd.init(0, true, 10, false);     // 10 ms reset pulse: 2 ms was below what UC8179 wants
   epd.setBwFrames(1);
   epd.setBwFramesWhite(1);

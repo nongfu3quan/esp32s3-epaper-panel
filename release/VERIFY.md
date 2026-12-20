@@ -1,12 +1,13 @@
 # 板载固件归档与校验记录
 
-`release/` 按版本号（SHA-256 前 8 位）保留多个镜像，不再互相覆盖。最新一版 `GDEY075Z08_Standalone-f1adbcbd.bin` 是板子上正在跑的（2026-12-19 00:54 编译并刷入 app0；`SD_FREQ` 由 12.5 MHz 提到 Arduino SD 库上限 50 MHz，开机探针 `sd: 50000 kHz probe 256 KiB in 148ms`，约 1.73 MB/s）。上一版 `GDEY075Z08_Standalone-b55a6925.bin` 保留同目录可回滚。
+`release/` 按版本号（SHA-256 前 8 位）保留多个镜像，不再互相覆盖。最新一版 `GDEY075Z08_Standalone-7eaeb99e.bin` 是板子上正在跑的（2026-12-20 21:58 编译并刷入 app0；面板 SPI 改批量 `writeBytes()` + 10 MHz，开机 Wi‑Fi 与三色全刷并行、SNTP 不再阻塞；相框灰阶驱动 57.56 s → 34.06 s，翻页 push 1,984 → 1,713 ms）。上一版 `GDEY075Z08_Standalone-f1adbcbd.bin` 保留同目录可回滚。
 
 ## 版本清单
 
 | 文件 | 大小 (B) | 灰阶方案 | 备注 / 首次入库 |
 | --- | --- | --- | --- |
-| `GDEY075Z08_Standalone-f1adbcbd.bin` | 1,792,912 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-19 凌晨，当前板载运行，SD 时钟改到 50 MHz（硬件实际 40 MHz），其余与 b55a6925 相同 |
+| `GDEY075Z08_Standalone-7eaeb99e.bin` | 1,793,744 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-20 晚，当前板载运行；面板 SPI 批量发送 + 10 MHz，开机联网并行、SNTP 非阻塞 |
+| `GDEY075Z08_Standalone-f1adbcbd.bin` | 1,792,912 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-19 凌晨，SD 时钟改到 50 MHz（硬件实际 40 MHz），其余与 b55a6925 相同，7eaeb99e 前的上一版 |
 | `GDEY075Z08_Standalone-b55a6925.bin` | 1,792,912 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-18 晚，修复版（串口保护/字体重试/BTC 解析/行情回退等），f1adbcbd 前的上一版 |
 | `GDEY075Z08_Standalone-973593ab.bin` | 1,784,144 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-18 晚，六页版式（黄历并入日历），b55a6925 前的上一版 |
 | `GDEY075Z08_Standalone-b9aa93e6.bin` | 1,782,400 | 86 级 = 85 轮 × 1 帧，VDH 0x3F（满幅） | 2026-12-17 白天，七页版式，`nlv=85` |
@@ -16,6 +17,32 @@
 | `GDEY075Z08_Standalone-9cc4b6a1.bin` | 1,781,840 | 20 档 | 2026-12-15（提交 2032199），旧接口无 `nlv` 字段 |
 
 各镜像的写入位置都是 `0x10000`（app0）：`esptool write-flash -z 0x10000 <bin>`。
+
+## 2026-12-20 晚 · 7eaeb99e（面板 SPI 批量传输 + 10 MHz，开机联网并行）
+
+| 项目 | 值 |
+| --- | --- |
+| 文件 | `GDEY075Z08_Standalone-7eaeb99e.bin` |
+| 大小 | 1,793,744 B |
+| SHA-256 | `7eaeb99efaeaa2b2adc26fb67bdc5be43008500a20c872ee4fa15cbea3e7af94` |
+| 写入位置 | `0x10000`（app0） |
+| 写入方式 | esptool `write-flash` @ 460800（COM5），`Hash of data verified.` |
+| 上板核对 | 2026-12-20 21:58 复位启动；串口 `splash ink=1432` 后立即 `WiFi ok 192.168.10.140`、`sd: 50000 kHz probe 256 KiB in 148ms`、`web: http://192.168.10.140/ shot=psram ok heap=207216`；`/api/state` 返回 `mode=0 turn=180 page=1 rssi=-51`，页面与时钟正常 |
+| 实测耗时 | 相框 `img: … load=319ms clear=25765ms drive=34061ms total=60167ms`（改前 drive 57.56 s、total 84.27 s）；翻页 `push=1713ms`（改前 1,984–1,993 ms）；`page=weather … t=44s`，校时后 `t=48s` 自动重画一次 |
+| 稳定性 | 全程无 `Busy Timeout`、无 `WATCHDOG` 复位；点播一张图后 15 s 自动回天气页 |
+| 主机测试 | 构建树 `test.ps1` 全 PASS |
+
+### 本版改动（相对 f1adbcbd）
+
+- `patches/GxEPD2_750c_GDEW075Z08.cpp`（本地库 `Documents/Arduino/libraries/GxEPD2/src/epd3c/` 同步改动）：`_writeScreenBuffer` / `_writeImage` / `_writeImagePart` 三处逐字节 `_transfer(data)` 改为行缓冲 + `_pSPIx->writeBytes()` 批量发送；48 KB 全屏写从约 355 ms 降到几十毫秒。
+- `panel75.h`：`panelBegin()` 增加 `epd.selectSPI(SPI, SPISettings(10000000, MSBFIRST, SPI_MODE0))`，面板 SPI 由库默认 4 MHz 提到 10 MHz。
+- `net75.h`：新增 `wifiKick()`（只发起连接）与 `wifiWait()`，`wifiJoin()` 复用两者；`clockSync()` 只调用 `configTzTime()` 后立即返回，不再用 20 s 的 `while` 等待。
+- `GDEY075Z08_Standalone.ino` `setup()`：`panelBegin()` 后立即 `wifiKick()`，再执行 26 s 的 `panelShowColor()`，让 Wi‑Fi 关联与全刷并行；全刷后 `wifiWait()`；`clockSync()` 非阻塞，NTP 同步后由 `svcTick()` 的 recovered 分支触发重画。
+- 其余页面、灰阶表、配置与网络请求逻辑未改。
+
+### 回滚
+
+烧回 `GDEY075Z08_Standalone-f1adbcbd.bin`（同目录）即可；注意同时要把本地 `GxEPD2_750c_GDEW075Z08.cpp` 换回旧版（`7eaeb99e` 旧固件也能在批量版驱动下运行，但 4 MHz 驱动与旧固件配套更接近原状）。
 
 ## 2026-12-19 凌晨 · f1adbcbd（SD 时钟改到 50 MHz，实际 40 MHz）
 

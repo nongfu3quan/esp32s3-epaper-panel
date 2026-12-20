@@ -463,6 +463,9 @@ void setup()
   if (ap) Serial.printf("app %u / %u B\n", (unsigned)ESP.getSketchSize(), (unsigned)ap->size);
 
   panelBegin();
+  // 先把 WiFi 拉起来再全刷：26 s 三色全刷期间射频在后台关联，全刷完通常已连上
+  WiFi.setAutoReconnect(true);
+  wifiKick();
   canvasClear(CW);
   // 相框的第一张图本身要三色全刷，省去前面的重复全刷和联网提示。
   if (modeInfo()) {
@@ -471,11 +474,10 @@ void setup()
   }
 
   ledConnecting();                  // 蓝：正在连 WiFi
-  WiFi.setAutoReconnect(true);
-  wasOnline = wifiJoin(modeFrame() ? 5 : 25);
+  wasOnline = wifiWait(modeFrame() ? 5 : 25);
   if (!wasOnline) Serial.println("offline: using SD cache, retrying WiFi in background");
-  if (modeInfo() && wasOnline) clockSync();
-  else configTzTime("CST-8", "ntp.aliyun.com", "cn.pool.ntp.org");
+  // 只发起 SNTP，不阻塞等待；校时完成后 svcTick 的 recovered 分支会自动重画
+  clockSync();
   hadClock = time(nullptr) >= CLOCK_MIN_TIME;
   // 在无线电运行、尚未启动网页服务和渲染任务时复验卡速。
   // 卡上如果有日志和字体句柄，由 imgRemount 统一关闭后再重新挂载。

@@ -76,7 +76,7 @@ node tools/pack-web.mjs
 
 ## 编译与验证
 
-本机使用 Arduino CLI 1.5.1、ESP32 Arduino core 3.3.12、ArduinoJson 7.4.3、GxEPD2 1.6.9 定制版和 FreeTypeXS3 1.0.0。GxEPD2 必须包含 `setCustomBwLut`、`refresh_kw` 等本屏驱动扩展，FreeTypeXS3 必须带 S3 的预编译库。工具链中还需有 `custom14` 菜单项。换电脑时请保留这些本地依赖，单凭同名公共库可能无法构建。FreeTypeXS3 声明的架构名为 `esp32s3`，CLI 以 `esp32` 为平台名，会给出兼容性警告。本机编译和链接均使用了 `src/esp32s3` 的预编译库。
+本机使用 Arduino CLI 1.5.1、ESP32 Arduino core 3.3.12、ArduinoJson 7.4.3、GxEPD2 1.6.9 定制版和 FreeTypeXS3 1.0.0。GxEPD2 必须包含 `setCustomBwLut`、`refresh_kw` 等本屏驱动扩展，FreeTypeXS3 必须带 S3 的预编译库。工具链中还需有 `custom14` 菜单项。换电脑时请保留这些本地依赖，单凭同名公共库可能无法构建。FreeTypeXS3 声明的架构名为 `esp32s3`，CLI 以 `esp32` 为平台名，会给出兼容性警告。本机编译和链接均使用了 `src/esp32s3` 的预编译库。自 `7eaeb99e` 起，驱动还把面板大块写屏改成了行缓冲 + `writeBytes()` 批量发送（见 `patches/GxEPD2_750c_GDEW075Z08.cpp`），换机时请用该文件覆盖 `Documents/Arduino/libraries/GxEPD2/src/epd3c/GxEPD2_750c_GDEW075Z08.cpp`。
 
 在本目录内用 PowerShell 运行以下命令。两条脚本均不会访问串口或写入设备。
 
@@ -136,11 +136,23 @@ node tools/pack-web.mjs
 
 新版控制台内联后为 97,659 字节，设备实际发送 31,956 字节的 gzip 正文。相对最初 48,063 字节的未压缩控制台，单次加载减少约 33.5% 的网页正文传输量，不含照片和状态接口。
 
-板子上实际在跑的镜像放在 [release/](release/)，按版本号（SHA-256 前 8 位）归档多个 `.bin`，不再互相覆盖；版本清单、各版改动、上板核对与回滚命令见 [release/VERIFY.md](release/VERIFY.md)。当前板载为 `f1adbcbd`（1,792,912 B），上一版为 `b55a6925`（1,792,912 B）。
+板子上实际在跑的镜像放在 [release/](release/)，按版本号（SHA-256 前 8 位）归档多个 `.bin`，不再互相覆盖；版本清单、各版改动、上板核对与回滚命令见 [release/VERIFY.md](release/VERIFY.md)。当前板载为 `7eaeb99e`（1,793,744 B），上一版为 `f1adbcbd`（1,792,912 B）。
 
 ## 验收范围
 
 主机测试覆盖配置迁移与回读、失败回退、真实调度函数的模拟时钟、日期及页序、缓存淘汰、BMP 正负高度与调色板、缩略图采样和 85 轮刷新每个像素的两个位面。目录测试模拟打开、遍历和关闭失败。网页测试直接解压固件头文件，检查页面与源码一致性、表单草稿、设备重启、真实进度字段、同名上传保护和 83 张照片的跨页加载。读卡忙或分页不完整时，等待 3 秒后从头重试，最多重试 6 次。主机微基准只衡量查找，不代表板端刷新时间。
+
+### 2026-12-20 SPI 批量传输 + 开机并行版固件 7eaeb99e
+
+`7eaeb99e`（1,793,744 B）把面板大块写入从逐字节 `SPI.transfer()` 改为行缓冲 + `writeBytes()` 批量发送，并把面板 SPI 从 GxEPD2 默认的 4 MHz 提到 10 MHz（`panel75.h` 的 `selectSPI`）；开机改为先 `wifiKick()` 再执行 26 s 三色全刷，Wi‑Fi 关联与全刷并行，`clockSync()` 只发起 SNTP 不再阻塞等待（校时完成后由 `svcTick()` 的 recovered 分支自动重画）。2026-12-20 21:58 经 COM5 以 460800 波特写入 app0，`Hash of data verified.`。
+
+| 实测项目 | 结果 |
+| --- | --- |
+| 相框灰阶驱动 | `drive` 57.56 s → 34.06 s（-41%）；整图 `total` 84.27 s → 60.17 s（读图 0.32 s、清屏 25.77 s） |
+| 翻页推屏 | `push` 1,984–1,993 ms → 1,713 ms（天气首屏、日历页实测一致） |
+| 开机 | 26 s 全刷期间后台完成 Wi‑Fi 关联，`splash` 后立即 `WiFi ok 192.168.10.140`；SNTP 不阻塞 setup，首屏 weather t=44 s 出图，校时完成后 t=48 s 自动重画对齐时钟 |
+| 稳定性 | 10 MHz 下无 `Busy Timeout`、无看门狗复位；`/api/state` 正常返回，`mode=0 turn=180` 与页序配置保持不变 |
+| 主机测试 | 构建树 `test.ps1` 全 PASS |
 
 ### 2026-12-19 SD 时钟上限版固件 f1adbcbd
 

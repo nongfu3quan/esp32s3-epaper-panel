@@ -181,12 +181,21 @@ static bool geocodeCity(const char* name, float& lat, float& lon)
 }
 
 // ---------------------------------------------------------------- wifi
-bool wifiJoin(int secs)
+// 只发起连接，不等待：开机时放在 26 s 三色全刷之前，让关联和全刷并行。
+void wifiKick()
 {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.begin(cfg.ssid, cfg.pass);
+}
+
+bool wifiWait(int secs)
+{
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("WiFi ok %s\n", WiFi.localIP().toString().c_str());
+    beat();
+    return true;
+  }
   uint32_t t0 = millis();
   while (millis() - t0 < (uint32_t)secs * 1000) {
     if (WiFi.status() == WL_CONNECTED) {
@@ -201,20 +210,23 @@ bool wifiJoin(int secs)
   return false;
 }
 
+bool wifiJoin(int secs)
+{
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  if (WiFi.status() == WL_CONNECTED) return true;
+  WiFi.begin(cfg.ssid, cfg.pass);
+  return wifiWait(secs);
+}
+
 static constexpr time_t CLOCK_MIN_TIME = 1700000000;
 static bool validClock(const struct tm& t) { return t.tm_year >= 123; }
 
+// 只发起 SNTP，不再阻塞 setup；同步完成后 svcTick 的 recovered 分支会自动重画。
 bool clockSync()
 {
   configTzTime("CST-8", "ntp.aliyun.com", "cn.pool.ntp.org");
-  uint32_t t0 = millis();
-  while (millis() - t0 < 20000) {
-    time_t now = time(nullptr);
-    if (now >= CLOCK_MIN_TIME) return true;
-    beat();
-    vTaskDelay(pdMS_TO_TICKS(500));
-  }
-  return false;
+  return time(nullptr) >= CLOCK_MIN_TIME;
 }
 
 // ---------------------------------------------------------------- weather
