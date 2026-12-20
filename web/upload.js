@@ -2,7 +2,9 @@
 // 上传：本机裁切、灰度、打包成 800×480 的 8 位 BMP，设备只收成品。
 // 档位曲线与逐行校准表由设备下发，灰阶预览只改变显示，不改上传的 BMP。
 let REF=null,SHDW=1.2,MODE=0,ROW_LUT=null,IMGS=[],iBusy=false;
-let cropItem=null,cropK=1,cropX=0,cropY=0,grayPreview=false;
+const neutralTone={brightness:0,contrast:0,shadows:0,highlights:0,sharpness:0};
+let cropItem=null,cropK=1,cropX=0,cropY=0,cropTone=null;
+let cropBase=null,cropView='after',cropFrame=0;
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const pad2=n=>String(n).padStart(2,'0');
 const slug=s=>s.replace(/\.[^.]+$/,'').replace(/[^A-Za-z0-9_-]/g,'').substring(0,20)||'img';
@@ -12,7 +14,8 @@ function refLoad() {
     if(!o?.ref||o.ref.length<2)return;
     REF=o.ref;if(o.shadow)SHDW=o.shadow;MODE=o.mode!=null?+o.mode:(o.pm?1:0);
     ROW_LUT=buildRowLut(o);
-    for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev({g:it.g});
+    for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev(it);
+    if(cropItem)previewCrop();
     renderQueue();
   }).catch(()=>{});
 }
@@ -56,7 +59,7 @@ function applyGray(g,d) {
   for(let y=0,i=0;y<480;y++){
     const offset=ROW_LUT?y*256:0;
     for(let x=0;x<800;x++,i++){
-      const v=lut[offset+g[i]];
+      const v=lut?lut[offset+g[i]]:g[i];
       d[i*4]=d[i*4+1]=d[i*4+2]=v;d[i*4+3]=255;
     }
   }
@@ -68,14 +71,40 @@ function iFit(it) {
   it.cx=(800-it.bm.width*k)/2;
   it.cy=(480-it.bm.height*k)*(it.ay==null?it.a:it.ay);
 }
-function iCrop(it) {
+function iCrop(it,k=it.ck,cx=it.cx,cy=it.cy) {
   const c=document.createElement('canvas');c.width=800;c.height=480;
   const x=c.getContext('2d',{willReadFrequently:true});
   x.fillStyle='#fff';x.fillRect(0,0,800,480);
-  x.drawImage(it.bm,it.cx,it.cy,it.bm.width*it.ck,it.bm.height*it.ck);
-  const d=x.getImageData(0,0,800,480).data,g=new Uint8Array(384000);
+  const w=it.bm.width*k,h=it.bm.height*k;
+  x.drawImage(it.bm,cx,cy,w,h);
+  const image=x.getImageData(0,0,800,480),d=image.data,g=new Uint8Array(384000);
   for(let i=0,v=0;i<d.length;i+=4)g[v++]=(d[i]*30+d[i+1]*59+d[i+2]*11)/100|0;
-  return {g};
+  return {image,g,left:Math.max(0,Math.round(cx)),right:Math.min(800,Math.round(cx+w)),
+    top:Math.max(0,Math.round(cy)),bottom:Math.min(480,Math.round(cy+h))};
+}
+// 在未量化的灰度上处理。只改照片覆盖的区域，整图模式的留白始终为白色。
+function tuneGray({g,left,right,top,bottom},tone) {
+  if(!Object.values(tone).some(Boolean))return g;
+  const {brightness,contrast,shadows,highlights,sharpness}=tone;
+  const gain=1+contrast/(contrast<0?100:50);
+  const lut=new Uint8ClampedArray(256);
+  for(let i=0;i<256;i++) {
+    // 两段曲线各调半个色域，锚定黑、白和中灰，极限值也不反转明暗。
+    const u=(i%128)/127;
+    const v=i+1.2*(i<128?shadows:highlights)*u*(1-u);
+    lut[i]=(v-127.5)*gain+127.5+brightness;
+  }
+  const out=new Uint8Array(g);
+  for(let y=top;y<bottom;y++)
+    for(let i=y*800+left,end=y*800+right;i<end;i++)out[i]=lut[g[i]];
+  if(!sharpness)return out;
+  // 锐化只读取上一阶段的像素，不跨行、不过图像边缘。
+  const sharp=new Uint8ClampedArray(out),strength=sharpness/200;
+  for(let y=top+1;y<bottom-1;y++){
+    for(let i=y*800+left+1,end=y*800+right-1;i<end;i++)
+      sharp[i]=out[i]+strength*(4*out[i]-out[i-1]-out[i+1]-out[i-800]-out[i+800]);
+  }
+  return new Uint8Array(sharp.buffer);
 }
 function iPrev(cv) {
   if(!REF)return '';
@@ -104,9 +133,8 @@ function freeItem(it) {
   it.bm?.close?.();
   it.bm=null;
 }
-function updateItem(it) {
-  const cv=iCrop(it);
-  it.g=cv.g;it.pv=iPrev(cv);it.ok=0;it.error='';
+function updateItem(it,source=iCrop(it)) {
+  it.g=tuneGray(source,it.tone);it.pv=iPrev(it);it.ok=0;it.error='';
 }
 function renderQueue() {
   const box=$('ilist');
@@ -115,17 +143,18 @@ function renderQueue() {
     const row=element('div','queueItem');
     if(it.pv) {
       const preview=button('','thumbEdit',()=>iEdit(i));
-      preview.setAttribute('aria-label','裁切 '+it.name);
+      preview.setAttribute('aria-label','编辑 '+it.name);
       preview.disabled=iBusy;
       const im=element('img');im.src=it.pv;im.alt='';
       preview.append(im);row.append(preview);
     } else row.append(element('span','blank'));
     const info=element('div'),title=element('div','ell',pad2(i+1)+'. '+it.name);
     title.title=it.name;
-    const label=it.ok?'已上传':it.error||(!it.g?'正在解码…':it.pv?'待上传 · 376 KB':'等待灰阶参数');
+    const ready=Object.values(it.tone).some(Boolean)?'已调节 · 376 KB':'待上传 · 376 KB';
+    const label=it.ok?'已上传':it.error||(!it.g?'正在解码…':it.pv?ready:'等待灰阶参数');
     info.append(title,element('div',it.error?'hint error':'hint',label));
     const tools=element('div','row');
-    const edit=button('裁切','link',()=>iEdit(i)),remove=button('移除','link',()=>iDrop(i));
+    const edit=button('编辑','link em',()=>iEdit(i)),remove=button('移除','link',()=>iDrop(i));
     edit.disabled=iBusy||!it.g||!!it.editing;
     remove.disabled=iBusy;
     tools.append(edit,remove);info.append(tools);row.append(info);box.append(row);
@@ -141,7 +170,7 @@ function renderQueue() {
 function iDrop(i) {
   if(iBusy||i<0||i>=IMGS.length)return;
   freeItem(IMGS[i]);IMGS.splice(i,1);renderQueue();
-  if(!IMGS.length)text('ilab','选择照片后可先调整裁切，再上传。');
+  if(!IMGS.length)text('ilab','选择照片后可逐张编辑，再上传。');
 }
 function iClear() {
   if(iBusy)return;
@@ -167,7 +196,7 @@ function addFiles(files,anchor) {
   if(!list.length)return;
   show('uploadMeter',false);
   for(const file of list){
-    const it={file,name:file.name||'photo',a:anchor,ok:0};
+    const it={file,name:file.name||'photo',a:anchor,ok:0,tone:{...neutralTone}};
     IMGS.push(it);
     decodeQueue=decodeQueue.then(async()=>{
       if(!IMGS.includes(it))return;
@@ -183,28 +212,51 @@ function addFiles(files,anchor) {
     });
   }
   renderQueue();
-  text('ilab','可逐张裁切。重名时自动改名，原照片会保留。');
+  text('ilab','点「编辑」裁切或调节明暗。重名时自动改名，原照片会保留。');
 }
-// ---- 裁切器：拖动平移、滚轮或按钮缩放，框内就是上屏的 800×480
-function cdraw() {
-  const cv=$('cvc'),item=cropItem;
-  if(!item)return;
-  const x=cv.getContext('2d',{willReadFrequently:true});
-  x.setTransform(1,0,0,1,0,0);
-  x.fillStyle='#fff';x.fillRect(0,0,800,480);
-  x.save();x.beginPath();x.rect(0,0,800,480);x.clip();
-  x.drawImage(item.bm,cropX,cropY,item.bm.width*cropK,item.bm.height*cropK);
-  x.restore();
-  if(grayPreview&&REF) {
-    const im=x.getImageData(0,0,800,480),d=im.data;
-    const g=new Uint8Array(384000);
-    for(let i=0;i<g.length;i++)g[i]=(d[4*i]*30+d[4*i+1]*59+d[4*i+2]*11)/100|0;
-    applyGray(g,d);
-    x.putImageData(im,0,0);
+// 只在构图变化时重新采样。调节、对比和应用都从同一份未处理像素开始。
+function previewCrop() {
+  if(cropFrame||!cropItem)return;
+  cropFrame=requestAnimationFrame(()=>{
+    cropFrame=0;
+    if(!cropItem)return;
+    if(!cropBase)cropBase=iCrop(cropItem,cropK,cropX,cropY);
+    const x=$('cvc').getContext('2d');
+    if(cropView==='color')x.putImageData(cropBase.image,0,0);
+    else {
+      const g=cropView==='before'?cropBase.g:tuneGray(cropBase,cropTone);
+      if(!cropBase.preview)cropBase.preview=x.createImageData(800,480);
+      applyGray(g,cropBase.preview.data);
+      x.putImageData(cropBase.preview,0,0);
+    }
+    text('cropStatus',cropView==='color'?'彩色原图':REF?'墨屏灰阶预览':'普通灰度 · 等待屏幕参数');
+  });
+}
+function setCropView(view) {
+  cropView=view;
+  for(const b of all('[data-view]'))pressed(b,b.dataset.view===view);
+  previewCrop();
+}
+function showToneValue(id,v) {
+  const slider=$(id);
+  slider.style.setProperty('--pos',100*(v-slider.min)/(slider.max-slider.min)+'%');
+  text(id+'Val',v>0?'+'+v:String(v));
+}
+function showTone(tone) {
+  cropTone={...tone};
+  for(const [id,v] of Object.entries(cropTone)){
+    $(id).value=v;
+    showToneValue(id,v);
   }
+  setCropView('after');
+}
+function cdraw() {
+  const item=cropItem;
+  if(!item)return;
+  cropBase=null;
+  previewCrop();
   const base=Math.max(800/item.bm.width,480/item.bm.height);
   text('czoomv',(cropK/base).toFixed(2)+'×');
-  text('cropname',item.name);
 }
 async function iEdit(i) {
   const it=IMGS[i];
@@ -213,9 +265,10 @@ async function iEdit(i) {
   try {
     const bm=await decodeFile(it.file);
     if(!IMGS.includes(it)||cropItem||ui.tab!=='gallery'||$('uploadBox').hidden){bm.close?.();return}
-    it.bm=bm;cropItem=it;grayPreview=false;
-    pressed($('grayPreview'),false);
+    it.bm=bm;cropItem=it;
     cropK=it.ck;cropX=it.cx;cropY=it.cy;
+    text('cropname',it.name);
+    showTone(it.tone);
     $('crop').showModal();cdraw();
   }catch(e){toast('无法打开照片，请重新选择')}
   finally{it.editing=false;renderQueue()}
@@ -250,11 +303,11 @@ function creset() {
 function cok() {
   const item=cropItem;
   if(!item)return;
-  item.ck=cropK;item.cx=cropX;item.cy=cropY;
-  updateItem(item);
+  item.ck=cropK;item.cx=cropX;item.cy=cropY;item.tone=cropTone;
+  updateItem(item,cropBase||iCrop(item));
   renderQueue();
   $('crop').close();
-  toast('裁切已应用');
+  toast('调整已应用');
 }
 // X-Create-Only also covers two clients adding the same file concurrently.
 // The ESP32 sanitizes the ASCII stem at 28 bytes, so reserve room for a suffix.
@@ -352,11 +405,13 @@ function bindUpload() {
     stopRequested=true;$('stopUpload').disabled=true;
     text('ilab','当前照片处理完后停止');
   });
-  click('grayPreview',()=>{
-    if(!REF){toast('正在读取灰阶参数');refLoad();return}
-    grayPreview=!grayPreview;
-    pressed($('grayPreview'),grayPreview);cdraw();
+  for(const b of all('[data-view]'))b.addEventListener('click',()=>setCropView(b.dataset.view));
+  for(const id of Object.keys(neutralTone))on(id,'input',()=>{
+    const v=cropTone[id]=Number($(id).value);
+    showToneValue(id,v);
+    setCropView('after');
   });
+  click('resetTone',()=>showTone(neutralTone));
   click('clearQueue',iClear);
   click('less',()=>czoom(1/1.2));
   click('more',()=>czoom(1.2));
@@ -418,6 +473,8 @@ function bindUpload() {
     e.preventDefault();cdraw();
   });
   $('crop').addEventListener('close',()=>{
+    if(cropFrame)cancelAnimationFrame(cropFrame);
+    cropFrame=0;cropBase=null;cropTone=null;
     if(cropItem)freeItem(cropItem);
     cropItem=null;touches.clear();
   });

@@ -137,7 +137,7 @@
    <div class="row"><h2>待上传</h2><span class="count" id="icnt">0 张</span><button id="hideUpload" class="icon push" aria-label="收起上传区"><svg><use href="#close"/></svg></button></div>
    <div class="uploadLayout">
     <div>
-     <button class="drop" id="choose"><svg><use href="#upload"/></svg><strong>选择照片或拖到这里</strong><span>支持批量选择，上传前可裁切</span></button>
+     <button class="drop" id="choose"><svg><use href="#upload"/></svg><strong>选择照片或拖到这里</strong><span>支持批量选择，可裁切、调亮度和对比度</span></button>
      <input id="ifile" hidden type="file" accept="image/*" multiple>
      <div class="row smallRow"><label for="ianch">新照片对齐方式</label><select id="ianch"><option value="0">顶部</option><option value="0.5" selected>居中</option><option value="1">底部</option></select></div>
     </div>
@@ -272,17 +272,35 @@
  <button class="icon" data-close aria-label="关闭大图"><svg><use href="#close"/></svg></button>
  <img id="zimg" alt="放大的屏幕预览">
 </dialog>
-<dialog id="crop" aria-labelledby="cropname">
- <div class="row"><h2 id="cropname" class="ell">裁切照片</h2><span id="czoomv" class="hint push">1×</span><button class="icon" data-close aria-label="取消裁切"><svg><use href="#close"/></svg></button></div>
- <canvas id="cvc" width="800" height="480" tabindex="0" aria-label="裁切照片，拖动或用方向键移动"></canvas>
- <p class="hint">拖动调整位置，滚轮或双指缩放。裁切区域为 800 × 480。</p>
- <div class="row crop-buttons">
-  <button class="btn" id="grayPreview" aria-pressed="false">灰阶预览</button>
-  <button class="btn" id="less" aria-label="缩小">−</button>
-  <button class="btn" id="more" aria-label="放大">＋</button>
-  <button class="btn" id="fill">铺满</button><button class="btn" id="whole">整图</button>
-  <button class="link" id="resetCrop">重置</button>
-  <button class="btn primary push" id="cropOK">应用裁切</button>
+<dialog id="crop" aria-labelledby="cropTitle cropname">
+ <div class="row"><h2 id="cropTitle">编辑照片</h2><span id="cropname" class="ell hint"></span><button class="icon" data-close aria-label="关闭编辑"><svg><use href="#close"/></svg></button></div>
+ <div class="photo-editor">
+  <div>
+   <canvas id="cvc" width="800" height="480" tabindex="0" aria-label="裁切照片，拖动或用方向键移动，滚轮或双指缩放"></canvas>
+   <div class="row crop-buttons">
+    <button class="btn" id="less" aria-label="缩小">−</button><span id="czoomv">1.00×</span><button class="btn" id="more" aria-label="放大">＋</button>
+    <button class="btn push" id="fill">铺满</button><button class="btn" id="whole">整图</button>
+    <button class="link" id="resetCrop" aria-label="重置裁切">重置裁切</button>
+   </div>
+  </div>
+  <div class="adjustments">
+   <div class="seg" role="group" aria-label="预览模式">
+    <button data-view="color" aria-pressed="false">原图</button>
+    <button data-view="before" aria-pressed="false">调整前</button>
+    <button data-view="after" aria-pressed="true">调整后</button>
+   </div>
+   <div class="row adjust-heading"><svg><use href="#tune"/></svg><strong>图像调节</strong><button class="link push" id="resetTone"><svg><use href="#refresh"/></svg>重置参数</button></div>
+   <div class="tone"><label for="brightness">亮度</label><input type="range" id="brightness" min="-100" max="100" value="0"><output for="brightness" id="brightnessVal">0</output></div>
+   <div class="tone"><label for="contrast">对比度</label><input type="range" id="contrast" min="-100" max="100" value="0"><output for="contrast" id="contrastVal">0</output></div>
+   <div class="tone"><label for="shadows">阴影</label><input type="range" id="shadows" min="-100" max="100" value="0"><output for="shadows" id="shadowsVal">0</output></div>
+   <div class="tone"><label for="highlights">高光</label><input type="range" id="highlights" min="-100" max="100" value="0"><output for="highlights" id="highlightsVal">0</output></div>
+   <div class="tone"><label for="sharpness">锐化</label><input type="range" id="sharpness" min="0" max="100" value="0"><output for="sharpness" id="sharpnessVal">0</output></div>
+  </div>
+ </div>
+ <div class="row edit-actions">
+  <span class="hint"><span id="cropStatus" role="status"></span><span class="edit-tip"> · 800 × 480　拖动调整位置，滚轮或双指缩放</span></span>
+  <button class="btn push" data-close>取消</button>
+  <button class="btn primary" id="cropOK">应用调整</button>
  </div>
 </dialog>
 <dialog id="ask" aria-labelledby="askTitle">

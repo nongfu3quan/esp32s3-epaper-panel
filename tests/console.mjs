@@ -139,7 +139,7 @@ while((m=tagRe.exec(markup))){
     const key=a[1],val=a[2]??'';
     if(key==='id')node.id=val;
     else if(key==='class')node.className=val;
-    else if(key==='value')node.value=val;
+    else if(['value','min','max'].includes(key))node[key]=val;
     else if(key==='hidden')node.hidden=true;
     else if(key==='href'){node.hash=val;node.attrs.href=val}
     else if(key.startsWith('data-')){node.dataset[key.slice(5)]=val;node.attrs[key]=val}
@@ -508,6 +508,95 @@ assert.equal(other.target,'01_img_5.bmp');
 assert.deepEqual(requests.slice(-2).map(r=>r.opts.headers['X-Name']),['01_img_4.bmp','01_img_5.bmp']);
 assert(requests.slice(-2).every(r=>r.opts.headers['X-Create-Only']==='1'));
 console.log('PASS: 浏览器 BMP 尺寸/行序、逐行校准、86 级灰阶预览与 C++ 完全一致');
+
+// ---- 照片编辑：比较未经设备映射的 BMP 像素和已映射的预览 ----
+{
+const neutral={brightness:0,contrast:0,shadows:0,highlights:0,sharpness:0};
+const src={g:gray,left:0,right:800,top:0,bottom:480};
+const tune=(params,image=src)=>ctx.tuneGray(image,{...neutral,...params});
+assert.equal(tune({}),gray);
+assert.equal(tune({brightness:100})[190],255);
+assert.equal(tune({brightness:-100})[20],0);
+const contrast=tune({contrast:50});
+assert(contrast[78]<78&&contrast[155]>155);
+const shadow=tune({shadows:100}),light=tune({highlights:-100});
+assert(shadow[64]>64&&shadow[192]===192);
+assert(light[192]<192&&light[64]===64);
+for(const sign of [-1,1]) {
+  const ramp=tune({shadows:100*sign,highlights:-100*sign});
+  assert.equal(ramp[0],0);assert.equal(ramp[255],255);
+  for(let i=1;i<256;i++)assert(ramp[i]>=ramp[i-1]);
+}
+const flat={...src,g:new Uint8Array(384000).fill(100)};
+assert.deepEqual(Buffer.from(tune({sharpness:100},flat)),Buffer.from(flat.g));
+flat.g[805]=195;flat.g[1599]=0;
+const sharp=tune({sharpness:100},flat);
+assert.equal(sharp[805],255);assert(sharp[804]<100);
+assert.equal(sharp[1600],100,'锐化不可跨行');
+assert.equal(flat.g[805],195,'保留未调节的原始像素');
+flat.g.fill(255);
+const matte=tune({brightness:-80,sharpness:100},{...flat,left:200,right:600,top:20,bottom:460});
+assert.equal(matte[20*800+199],255);assert.equal(matte[20*800+200],175);
+assert.equal(matte[19*800+400],255);assert.equal(matte[460*800+400],255);
+
+let frame,preview,reads=0,closed=0;
+ctx.requestAnimationFrame=fn=>{assert(!frame);frame=fn;return 1};
+ctx.cancelAnimationFrame=()=>{frame=null};
+function paint(){const draw=frame;frame=null;draw()}
+ctx.createImageBitmap=async()=>({width:800,height:480,close(){closed++}});
+const canvasContext=Node.prototype.getContext;
+Node.prototype.getContext=function(){
+  const context=canvasContext.call(this);
+  context.getImageData=()=>{
+    reads++;
+    const data=new Uint8ClampedArray(384000*4);
+    for(let i=0;i<data.length;i+=4){
+      data[i]=200;data[i+1]=100;data[i+2]=10;data[i+3]=255;
+    }
+    return {data};
+  };
+  if(this.id==='cvc')context.putImageData=im=>{preview=im.data};
+  return context;
+};
+ctx.openUpload();
+ctx.addFiles([{name:'first.jpg'},{name:'second.jpg'}],0.5);
+await vm.runInContext('decodeQueue',ctx);
+const [first,second]=vm.runInContext('IMGS',ctx);
+const baseGray=120; // (200*30 + 100*59 + 10*11) / 100 向下取整
+assert(first.g.every(v=>v===baseGray)&&second.g.every(v=>v===baseGray));
+await ctx.iEdit(0);paint();
+const view=mode=>document.querySelectorAll('[data-view]').find(b=>b.dataset.view===mode);
+const slide=(id,value)=>{el(id).value=String(value);el(id).dispatch('input')};
+assert.equal(preview[0],expectedGray[baseGray]);
+view('color').click();paint();assert.deepEqual([...preview.slice(0,3)],[200,100,10]);
+slide('brightness',22);slide('contrast',0);paint();
+assert.equal(el('brightnessVal').textContent,'+22');
+assert.equal(view('after').getAttribute('aria-pressed'),'true');
+assert.equal(preview[0],expectedGray[142]);
+view('before').click();paint();assert.equal(preview[0],expectedGray[baseGray]);
+assert.equal(reads,3,'滑动和切换对比不应重复采样原图');
+el('more').click();el('resetTone').click();paint();
+assert.equal(el('czoomv').textContent,'1.20×');
+assert.equal(preview[0],expectedGray[baseGray]);
+slide('brightness',55);el('crop').close();
+assert.equal(frame,null);assert.equal(first.ck,1);assert.equal(first.g[0],baseGray);
+await ctx.iEdit(0);paint();
+slide('brightness',22);el('resetCrop').click();
+el('cropOK').click(); // 在下一帧到来前立即应用
+assert.equal(first.g[0],142);assert.equal(second.g[0],baseGray);
+await ctx.iEdit(0);paint();
+assert.equal(el('brightnessVal').textContent,'+22');
+assert.equal(preview[0],expectedGray[142]);
+el('cropOK').click();assert.equal(first.g[0],142,'再次应用不可叠加');
+await ctx.iEdit(0);paint();el('resetTone').click();el('crop').close();
+assert.equal(first.tone.brightness,22);assert.equal(second.tone.brightness,0);
+assert.equal(closed,6);
+await ctx.putItem(first,0,new Set());
+const result=new Uint8Array(await requests.at(-1).opts.body.arrayBuffer());
+assert(result.subarray(1078).every(v=>v===142),'BMP 使用已调整、未经过屏幕校准的灰度');
+Node.prototype.getContext=canvasContext;
+console.log('PASS: 五项图像调节、边界和留白、原图对比、取消与应用、队列隔离、实际上传像素');
+}
 console.log('ALL PASS: 控制台交互测试');
 
 
