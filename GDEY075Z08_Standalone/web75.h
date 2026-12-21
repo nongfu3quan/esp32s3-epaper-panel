@@ -2,6 +2,8 @@
 // 缩略图、文件列表和上传持 SD 锁，发送响应前放锁。
 #pragma once
 #include <WebServer.h>
+#include <MD5Builder.h>
+#include <memory>
 #include <freertos/queue.h>
 #include <atomic>
 
@@ -327,13 +329,74 @@ static String upSafeName(const String& raw)
 
 static void thCacheDrop(const String& nm);
 
+// 编辑读取卡上的完整 BMP。缩略图已经降采样并套过屏幕校准，不可作为编辑源。
+using PhotoBuffer = std::unique_ptr<uint8_t, decltype(&heap_caps_free)>;
+static int readStoredBmp(const String& path, PhotoBuffer& bytes, size_t& size)
+{
+  // 调用者在读取、核对版本和替换期间持有同一把卡锁。
+  bool exists;
+  uint64_t length;
+  if (!sdOk || !sdFileInfo(path.c_str(), exists, length)) return 503;
+  if (!exists) return 404;
+  if (length < 54 || length > UP_CAP) return 422;
+  size = (size_t)length;
+  bytes.reset((uint8_t*)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!bytes) return 507;
+  File f;
+  const uint32_t start = millis();
+  auto read = [&](uint32_t off, uint8_t* dst, uint32_t n, unsigned retry) {
+    if (retry) { f.close(); delay(12); }
+    if (!f) f = SD.open(path, FILE_READ);
+    return f && (f.position() == off || f.seek(off)) && f.read(dst, n) == n;
+  };
+  auto expired = [&]() { return uint32_t(millis() - start) >= 10000U; };
+  if (!bmpReadSpan(0, bytes.get(), size, read, expired)) return 503;
+  return bmpParse(bytes.get(), size, IMG_W, IMG_H).ok ? 200 : 422;
+}
+
+// ETag 仅用于识别同名文件的内容变化，不依赖 FAT 时间戳或开机后从零开始的序号。
+static String photoTag(const uint8_t* data, size_t size)
+{
+  MD5Builder digest;
+  digest.begin();
+  digest.add(data, size);
+  digest.calculate();
+  return String("\"") + digest.toString() + "\"";
+}
+
+static void handlePhoto()
+{
+  const String name = web.arg("name");
+  if (!imgIsBmp(name)) { web.send(400, "text/plain", "bad name"); return; }
+  PhotoBuffer data(nullptr, heap_caps_free);
+  size_t size = 0;
+  SdGuard guard(500);
+  int status = guard.held ? readStoredBmp(String(IMG_DIR) + "/" + name, data, size) : 503;
+  guard.release();
+  if (status != 200) { web.send(status, "text/plain", "photo unavailable"); return; }
+  web.sendHeader("Cache-Control", "no-store");
+  web.sendHeader("ETag", photoTag(data.get(), size));
+  web.setContentLength(size);
+  web.send(200, "image/bmp", "");
+  web.sendContent((const char*)data.get(), size);
+}
+
 static int storeUpload()
 {
   if (!gUpBuf || gUpGot != gUpWant || !bmpParse(gUpBuf, gUpGot, IMG_W, IMG_H, true).ok) return 400;
   SdGuard guard(3000);
   if (!guard.held) return 503;
-  if (!sdOk || (!SD.exists(IMG_DIR) && !SD.mkdir(IMG_DIR))) return 507;
   String path = String(IMG_DIR) + "/" + gUpName;
+  if (web.uri() == "/api/photo") {
+    // RAW 回调中没有查询参数。保留原文件名（含中文、空格、大小写），不可经 upSafeName 改名。
+    const String expected = web.header("If-Match");
+    if (expected.length() != 34 || !imgIsBmp(gUpName) || web.header("X-Create-Only") == "1") return 400;
+    PhotoBuffer current(nullptr, heap_caps_free);
+    size_t size = 0;
+    const int status = readStoredBmp(path, current, size);
+    if (status != 200) return status;
+    if (photoTag(current.get(), size) != expected) return 412;
+  } else if (!sdOk || (!SD.exists(IMG_DIR) && !SD.mkdir(IMG_DIR))) return 507;
   // 新网页默认只创建。沿用旧接口的工具仍可显式上传同名替换。
   if (web.header("X-Create-Only") == "1") {
     bool exists;
@@ -363,7 +426,9 @@ static void handlePutData()
     gUpWant = web.clientContentLength();
     gUpStatus = 400;
     web.client().setTimeout(3000);
-    gUpName = upSafeName(web.header("X-Name"));
+    const String name = web.header("X-Name");
+    gUpName = web.uri() == "/api/photo" ? WebServer::urlDecode(name) : upSafeName(name);
+    if (!imgIsBmp(gUpName)) return;
     if (gUpWant > UP_CAP) { gUpStatus = 413; return; }
     if (gUpWant < (size_t)IMG_W * IMG_H + 54) return;
     gUpBuf = (uint8_t*)heap_caps_malloc(gUpWant, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -390,7 +455,9 @@ static void handlePutDone()
   int status = gUpStatus;
   gUpStatus = 400;
   if (status == 200) web.send(200, "text/plain", "ok " + gUpName + " " + String(gUpGot) + " bytes");
-  else web.send(status, "text/plain", status == 507 ? "PSRAM or SD write failed" :
+  else web.send(status, "text/plain", status == 412 ? "photo changed" :
+                status == 404 ? "photo removed" : status == 422 ? "invalid source" :
+                status == 507 ? "PSRAM or SD write failed" :
                 status == 503 ? "SD busy" : status == 409 ? "file exists" : "need 800x480 8/24bit uncompressed BMP");
 }
 
@@ -850,8 +917,8 @@ static void webBegin()
   gShotFile = (uint8_t*)heap_caps_malloc(SNAP_MAX, MALLOC_CAP_SPIRAM);
   webDiskStats();
   gSdStatAt = millis();
-  static const char* upKeys[] = {"X-Name", "X-Create-Only"};
-  web.collectHeaders(upKeys, 2);
+  static const char* upKeys[] = {"X-Name", "X-Create-Only", "If-Match"};
+  web.collectHeaders(upKeys, 3);
   web.on("/", handleRoot);
   web.on("/api/state", handleState);
   web.on("/api/shot", handleShot);
@@ -873,6 +940,8 @@ static void webBegin()
   web.on("/api/pages", handlePages);
   web.on("/api/imgevery", handleImgEvery);
   web.on("/api/thumb", handleThumb);
+  web.on("/api/photo", HTTP_GET, handlePhoto);
+  web.on("/api/photo", HTTP_POST, handlePutDone, handlePutData);
   web.on("/api/ref", handleRef);
   web.on("/api/put", HTTP_POST, handlePutDone, handlePutData);
   web.on("/api/log/clear", handleLogClear);

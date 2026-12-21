@@ -219,6 +219,8 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
 .photoView .icon,#zoom button{background:#151813a1;color:white;border-radius:50%;position:absolute;top:50%;transform:translateY(-50%);left:10px}
 #ivnext{left:auto;right:10px}
 #ivhint{min-height:20px}
+.photo-actions{flex-wrap:wrap}
+#ivedit svg{color:var(--accent)}
 #zoom{width:min(1060px,94vw);padding:0;background:#1e201f;overflow:hidden}
 #zoom img{display:block;width:100%;max-height:89vh;object-fit:contain}
 #zoom button{top:12px;right:12px;left:auto;transform:none}
@@ -249,6 +251,18 @@ dialog .row:first-child>.icon:last-child{margin-right:-8px}
  .tone input::-moz-range-thumb{background:white;border:2px solid var(--accent);border-radius:50%;height:13px;width:13px;box-shadow:0 1px 3px #0002}
 }
 .edit-actions{border-top:1px solid var(--line);padding-top:15px}
+#crop.stored .edit-tip{display:none}
+@media(max-width:480px){
+ #imgv .photo-actions,#crop.stored .edit-actions{gap:6px}
+ #imgv .photo-actions .btn,#crop.stored .edit-actions .btn{padding-inline:9px}
+ #crop.stored .edit-actions>.hint{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #crop.stored .edit-actions .btn{flex:1}
+ #crop.stored #cropCancel{flex:0 0 auto}
+}
+@media(max-width:380px){
+ #ivedit svg{display:none}
+ #imgv .photo-actions .btn{padding-inline:6px}
+}
 @media(max-width:760px){
  #crop{padding:14px;max-width:560px}
  .photo-editor{grid-template-columns:minmax(0,1fr);gap:10px;margin:8px 0}

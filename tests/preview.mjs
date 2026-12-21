@@ -1,6 +1,7 @@
 // Local-only ESP32 simulator for layout, uploads, and destructive controls.
 // All changes live in this process. No device, credentials or SD card required.
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {page} from '../tools/pack-web.mjs';
@@ -39,6 +40,8 @@ function illustration(index,w,h) {
   return svg+'</svg>';
 }
 const uploads=new Map();
+const photoSource=n=>uploads.get(n)||illustration(names.indexOf(n),800,480);
+const photoTag=bytes=>'"'+createHash('md5').update(bytes).digest('hex')+'"';
 const server=createServer(async(req,res)=>{
   const url=new URL(req.url,base),path=url.pathname;
   const field=k=>url.searchParams.get(k);
@@ -51,6 +54,12 @@ const server=createServer(async(req,res)=>{
   if(req.headers.host!==new URL(base).host)return send('text/plain','Bad host',400);
   if(path==='/')return send('text/html; charset=utf-8',gzipSync(page()),200,{'Content-Encoding':'gzip'});
   if(path==='/api/ref')return json({ref,shadow:1.2,mode:2,pm:0});
+  if(path==='/api/photo'&&req.method==='GET'){
+    const name=field('name');
+    if(!names.includes(name))return send('text/plain','removed',404);
+    const source=photoSource(name);
+    return send(uploads.has(name)?'image/bmp':'image/svg+xml',source,200,{ETag:photoTag(source)});
+  }
   if(path==='/api/state') {
     const t=Date.now(),delta=change?t-change.start:0;
     return json({...data,up:8543+Math.floor((t-start)/1000),busy:!!change,
@@ -72,15 +81,24 @@ const server=createServer(async(req,res)=>{
     {n:'/config.json',s:340},{n:'/fonts',s:48777516,c:3},{n:'/img',s:names.length*385078,c:names.length},
     {n:'/quotes',c:7,s:12366},{n:'/boot.log',s:127421}]});
   if(path==='/api/wifi/scan')return json([{ssid:'Studio Wi-Fi',rssi:-42,enc:1},{ssid:'Visitor',rssi:-65,enc:0}]);
-  if(path==='/api/put'){
-    const name=req.headers['x-name'];
-    if(!name||!/^[-_0-9a-z]{1,28}\.bmp$/i.test(name))return send('text/plain','name',400);
-    if(req.headers['x-create-only']!=='1'||names.includes(name))return send('text/plain','exists',409);
+  if(path==='/api/put'||path==='/api/photo'){
+    const edit=path==='/api/photo';
+    let name=req.headers['x-name'];
+    if(edit){
+      try{name=decodeURIComponent(name)}catch{return send('text/plain','name',400)}
+    }else{
+      if(!name||!/^[-_0-9a-z]{1,28}\.bmp$/i.test(name))return send('text/plain','name',400);
+      if(req.headers['x-create-only']!=='1'||names.includes(name))return send('text/plain','exists',409);
+    }
     const chunks=[];let size=0;
     for await(const b of req){size+=b.length;if(size>385078)return send('text/plain','too large',413);chunks.push(b)}
     const bmp=Buffer.concat(chunks);
     if(bmp.length!==385078||bmp.readInt32LE(18)!==800||bmp.readInt32LE(22)!==480)return send('text/plain','bad BMP',400);
-    names.unshift(name);uploads.set(name,bmp);data.gver++;return ok();
+    if(edit){
+      if(!names.includes(name))return send('text/plain','removed',404);
+      if(req.headers['if-match']!==photoTag(photoSource(name)))return send('text/plain','changed',412);
+    }else names.unshift(name);
+    uploads.set(name,bmp);data.gver++;return ok();
   }
   if(path==='/api/del'){const i=names.indexOf(field('name'));if(i>=0){names.splice(i,1);data.gver++}if(data.fix===field('name'))data.fix='';uploads.delete(field('name'))}
   else if(path==='/api/fix')data.fix=field('name')==='0'?'':field('name');

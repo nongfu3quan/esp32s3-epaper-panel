@@ -4,7 +4,7 @@
 const library={
   items:[], total:0,used:0,ready:false,full:false,filter:'all',offset:0,gver:null,
   loading:false,ticket:0,retry:null,version:0,queue:[],worker:false,view:null,
-  cur:'',fix:'',detail:0,largeURL:'',detailTimer:0,recent:new Set()
+  cur:'',fix:'',detail:0,largeURL:'',detailTimer:0,readingPhoto:false,recent:new Set()
 };
 const QUICK=6;
 const tileObserver=typeof IntersectionObserver==='undefined'?null:
@@ -39,7 +39,7 @@ function galleryRoute() {
 function galleryState(s,prev,reconnect) {
   const markers=library.cur!==(s.cur||'')||library.fix!==(s.fix||'');
   library.cur=s.cur||'';library.fix=s.fix||'';
-  if($('imgv').open&&markers)detailLabels();
+  if($('imgv').open&&(markers||reconnect))detailLabels();
   if(!activeGallery())return;
   if(reconnect||!prev||s.mode!==prev.mode||s.rev<prev.rev||s.up<prev.up) galleryRoute();
   else if(s.gver!==prev.gver&&s.gver!==library.gver&&!library.loading)imgLs();
@@ -214,9 +214,12 @@ function detailLabels() {
     '上屏后停留 15 秒，再返回轮播。固定仅对相框模式生效。'));
   $('ivpush').disabled=inProgress()||ui.offline||iBusy;
   $('ivfix').disabled=ui.offline||iBusy||ui.state.pending;
+  $('ivedit').disabled=ui.offline||iBusy||library.readingPhoto;
+  text('ivEditLabel',library.readingPhoto?'读取中':'编辑');
 }
 function releaseDetail(){
   library.detail++;
+  library.readingPhoto=false;
   clearTimeout(library.detailTimer);
   if(library.largeURL)URL.revokeObjectURL(library.largeURL);
   library.largeURL='';
@@ -228,8 +231,8 @@ function ivOpen(name) {
   const target=ui.tab==='home'?$('strip'):$('iwall');
   const tile=Array.from(target.children).find(b=>b.dataset.name===name);
   const small=tile?.querySelector('img')?.src;
-  const inShot=library.cur===name && ui.lastShot===ui.state.rev && currentShotURL;
-  $('ivi').src=inShot||small||imageURL(name);
+  // 同名文件可能已保存新版本。图库展示卡上的照片，概览快照保留屏幕实际内容。
+  $('ivi').src=small||imageURL(name);
   detailLabels();
   const multiple=photosForView().length>1;
   show('ivprev',multiple);show('ivnext',multiple);
@@ -237,7 +240,7 @@ function ivOpen(name) {
   if(!small&&tile)enqueueThumb(tile);
   // Use the already downloaded thumbnail immediately. Superseded network
   // responses cannot replace a different photo or a newly opened dialog.
-  if(!inShot) library.detailTimer=setTimeout(async function loadLarge(retry=true){
+  library.detailTimer=setTimeout(async function loadLarge(retry=true){
     if(token!==library.detail||!$('imgv').open)return;
     try {
       const blob=await request(imageURL(name,true),{binary:true});
@@ -249,6 +252,40 @@ function ivOpen(name) {
       else text('ivhint',small?'大图暂时无法读取，正在显示缩略图。':'预览读取失败，请稍后重试');
     }
   },220);
+}
+async function editStoredPhoto() {
+  const name=library.view,token=library.detail;
+  const active=()=>$('imgv').open&&library.view===name&&library.detail===token;
+  if(!name||!active()||library.readingPhoto||iBusy||cropItem||ui.offline)return;
+  library.readingPhoto=true;
+  detailLabels();
+  try {
+    if(!REF)refLoad();
+    const {file,tag}=await request('/api/photo?name='+encode(name),{photo:true},30000);
+    if(!active())return;
+    if(!/^"[a-f0-9]{32}"$/i.test(tag))throw new Error('缺少照片版本，请刷新页面后重试');
+    const bm=await decodeFile(file);
+    if(!active()||iBusy||cropItem){bm.close?.();return}
+    if(bm.width!==800||bm.height!==480){
+      bm.close?.();throw new Error('照片尺寸不符，需要 800 × 480 的 BMP');
+    }
+    openEditor({name,bm,tag,a:0.5,ck:1,cx:0,cy:0,tone:neutralTone});
+  } catch(e) {
+    if(active())toast(e.status===404?'照片已不存在，请刷新图库':
+      e.status===422?'照片格式或大小不支持编辑':'无法读取原图，'+e.message);
+  } finally {
+    if(active()){library.readingPhoto=false;detailLabels()}
+  }
+}
+
+async function savedPhoto(name,copy) {
+  const token=library.detail;
+  if(copy){library.recent.add(name);show('recent',true)}
+  changed();
+  if(activeGallery())await imgLs(0,true);
+  else resetGallery();
+  if($('imgv').open&&library.detail===token)ivOpen(name);
+  toast(copy?'已另存副本，原图已保留':'修改已保存，下次显示时生效');
 }
 function ivStep(dir) {
   const list=photosForView(),i=list.findIndex(x=>x.n===library.view);

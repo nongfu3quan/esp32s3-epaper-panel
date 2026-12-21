@@ -104,6 +104,7 @@ async function request(url,options={},timeout=12000) {
       err.status=response.status;
       throw err;
     }
+    if(options.photo)return {file:await response.blob(),tag:response.headers.get('ETag')};
     if(options.binary) return await response.blob();
     return options.message ? await response.text() : await response.json();
   } catch(e) {

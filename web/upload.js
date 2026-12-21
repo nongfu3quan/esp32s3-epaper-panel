@@ -229,7 +229,7 @@ function previewCrop() {
       applyGray(g,cropBase.preview.data);
       x.putImageData(cropBase.preview,0,0);
     }
-    text('cropStatus',cropView==='color'?'彩色原图':REF?'墨屏灰阶预览':'普通灰度 · 等待屏幕参数');
+    text('cropStatus',cropView==='color'?(cropItem.tag?'卡上原图':'彩色原图'):REF?'墨屏灰阶预览':'普通灰度 · 等待屏幕参数');
   });
 }
 function setCropView(view) {
@@ -258,6 +258,17 @@ function cdraw() {
   const base=Math.max(800/item.bm.width,480/item.bm.height);
   text('czoomv',(cropK/base).toFixed(2)+'×');
 }
+function openEditor(it) {
+  const stored=!!it.tag;
+  cropItem=it;
+  cropK=it.ck;cropX=it.cx;cropY=it.cy;
+  text('cropname',it.name);
+  $('crop').classList.toggle('stored',stored);
+  show('cropCopy',stored);
+  text('cropOK',stored?'保存修改':'应用调整');
+  showTone(it.tone);
+  $('crop').showModal();cdraw();
+}
 async function iEdit(i) {
   const it=IMGS[i];
   if(iBusy||cropItem||!it?.g||it.editing)return;
@@ -265,11 +276,7 @@ async function iEdit(i) {
   try {
     const bm=await decodeFile(it.file);
     if(!IMGS.includes(it)||cropItem||ui.tab!=='gallery'||$('uploadBox').hidden){bm.close?.();return}
-    it.bm=bm;cropItem=it;
-    cropK=it.ck;cropX=it.cx;cropY=it.cy;
-    text('cropname',it.name);
-    showTone(it.tone);
-    $('crop').showModal();cdraw();
+    it.bm=bm;openEditor(it);
   }catch(e){toast('无法打开照片，请重新选择')}
   finally{it.editing=false;renderQueue()}
 }
@@ -303,14 +310,63 @@ function creset() {
 function cok() {
   const item=cropItem;
   if(!item)return;
+  if(item.tag)return saveStoredPhoto(false);
   item.ck=cropK;item.cx=cropX;item.cy=cropY;item.tone=cropTone;
   updateItem(item,cropBase||iCrop(item));
   renderQueue();
   $('crop').close();
   toast('调整已应用');
 }
+function savingPhoto(busy,copy) {
+  iBusy=busy;
+  $('editFields').inert=busy;
+  for(const id of ['cropClose','cropCancel','cropCopy','cropOK'])$(id).disabled=busy;
+  text('cropCopy',busy&&copy?'保存中…':'另存副本');
+  text('cropOK',busy&&!copy?'保存中…':'保存修改');
+}
+async function saveStoredPhoto(copy) {
+  const item=cropItem;
+  if(!item?.tag||iBusy)return;
+  if(ui.offline){toast('设备未连接');return}
+  if(!copy){
+    if(cropK===1&&cropX===0&&cropY===0&&!Object.values(cropTone).some(Boolean)){
+      toast('尚未调整照片');return;
+    }
+    if(!await ask('覆盖卡上的照片？','将用调整后的 800 × 480 灰阶图替换“'+item.name+'”。此操作无法撤销。想保留原图，请取消后选「另存副本」。','确认覆盖',true))return;
+    if(item!==cropItem||!$('crop').open)return;
+  }
+  savingPhoto(true,copy);
+  let saved='';
+  try {
+    const source=cropBase||iCrop(item,cropK,cropX,cropY);
+    const g=tuneGray(source,cropTone);
+    if(copy) {
+      const job={name:item.name,g};
+      const taken=new Set(library.items.map(it=>it.n.toLowerCase()));
+      stopRequested=false;
+      await putItem(job,0,taken,copyStem(item.name));
+      if(!job.ok){toast(job.error||'未能保存副本');return}
+      saved=job.target;
+    } else {
+      await request('/api/photo',{method:'POST',message:true,headers:{
+        'Content-Type':'application/octet-stream','X-Name':encode(item.name),'If-Match':item.tag
+      },body:new Blob([iBmp(g)],{type:'application/octet-stream'})},45000);
+      saved=item.name;
+    }
+  } catch(e) {
+    const errors={404:'原图已删除，可另存副本',412:'原图已被修改，请另存副本或重新打开',422:'原图已不可用，请另存副本'};
+    toast(errors[e.status]||(e.status?e.message:'保存结果未知，请刷新图库确认'));
+  } finally {savingPhoto(false,copy)}
+  if(saved){
+    if(cropItem===item)$('crop').close();
+    await savedPhoto(saved,copy);
+  }
+}
 // X-Create-Only also covers two clients adding the same file concurrently.
 // The ESP32 sanitizes the ASCII stem at 28 bytes, so reserve room for a suffix.
+function copyStem(name) {
+  return (slug(name).replace(/[-_]+$/,'')||'img')+'_edit';
+}
 function freeName(stem,taken) {
   let index=1;
   for(;;) {
@@ -321,8 +377,7 @@ function freeName(stem,taken) {
   }
 }
 let stopRequested=false;
-async function putItem(it,index,taken) {
-  const stem=pad2(index+1)+'_'+slug(it.name);
+async function putItem(it,index,taken,stem=pad2(index+1)+'_'+slug(it.name)) {
   const body=new Blob([iBmp(it.g)],{type:'application/octet-stream'});
   let conflicts=0,retries=0;
   while(!stopRequested){
@@ -338,7 +393,9 @@ async function putItem(it,index,taken) {
         taken.add(name.toLowerCase());continue;
       }
       if(e.status===503&&retries++<3) {
-        text('ilab','设备正忙，3 秒后重试 '+it.name);await wait(3000);continue;
+        if(cropItem?.tag)toast('设备正忙，3 秒后重试');
+        else text('ilab','设备正忙，3 秒后重试 '+it.name);
+        await wait(3000);continue;
       }
       // A timeout can occur after the file was written. Avoid a second
       // automatic POST when the outcome of the original request is unknown.
@@ -419,6 +476,8 @@ function bindUpload() {
   click('whole',()=>cfit('whole'));
   click('resetCrop',creset);
   click('cropOK',cok);
+  click('cropCopy',()=>saveStoredPhoto(true));
+  on('crop','cancel',e=>{if(iBusy)e.preventDefault()});
   const box=$('uploadBox');
   box.addEventListener('dragover',e=>{e.preventDefault();$('choose').classList.add('over')});
   box.addEventListener('dragleave',()=>$('choose').classList.remove('over'));

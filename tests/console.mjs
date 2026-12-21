@@ -191,6 +191,8 @@ const bands=lev.match(/IMG_ROW_F\[24\]\[86\] = \{([^]*?)\};/)[1].match(/\d+/g)
 const calibration={ref:refs,shadow:1,mode:2,pm:0,bands,black:18,white:169,gray:refs.map(v=>Math.round(v*255))};
 const requests=[];const thumbSet=new Set();const thumbsOf=()=>thumbSet.size;
 let failNext=false,galleryBusy=false,galleryFault='',conflict=false;
+const savedTag='"'+'f'.repeat(32)+'"';
+let photoStatus=200,missingTag=false;
 const shotCount=()=>requests.filter(r=>r.url.startsWith('/api/shot')).length;
 const timers=[];
 function fakeTimeout(fn,ms){const id=timers.length+1;timers.push({fn,ms,id});return id}
@@ -206,6 +208,13 @@ async function fetch(url,opts){
   requests.push({url,opts});
   if(failNext){failNext=false;return new Response('SD busy',{status:503})}
   if(url==='/api/ref')return Response.json(calibration);
+  if(url.startsWith('/api/photo?name='))return new Response(new Uint8Array(385078),{
+    status:200,headers:missingTag?{}:{ETag:savedTag,'Content-Type':'image/bmp'}
+  });
+  if(url==='/api/photo'){
+    if(photoStatus===200)state.gver++;
+    return new Response('photo',{status:photoStatus});
+  }
   if(url.startsWith('/api/thumb?'))return new Response(new Uint8Array(97078));
   if(url==='/api/state')return Response.json({...state});
   if(url.startsWith('/api/pages?')){
@@ -594,8 +603,66 @@ assert.equal(closed,6);
 await ctx.putItem(first,0,new Set());
 const result=new Uint8Array(await requests.at(-1).opts.body.arrayBuffer());
 assert(result.subarray(1078).every(v=>v===142),'BMP 使用已调整、未经过屏幕校准的灰度');
-Node.prototype.getContext=canvasContext;
 console.log('PASS: 五项图像调节、边界和留白、原图对比、取消与应用、队列隔离、实际上传像素');
+
+// 卡上照片的编辑不能改变同一会话里尚未上传的草稿。
+const stored="湖边 + 20% #1.BMP";
+assert.equal(ctx.copyStem('02_北方的湖.bmp'),'02_edit');
+assert.equal(ctx.copyStem('___山水.bmp'),'img_edit');
+const posts=()=>requests.filter(r=>r.url==='/api/photo');
+ctx.ivOpen(stored);
+const obsolete=ctx.editStoredPhoto();
+ctx.ivOpen('other.bmp');await obsolete;
+assert(!el('crop').open,'翻页后不能打开上一张的编辑器');
+ctx.ivOpen(stored);missingTag=true;
+await ctx.editStoredPhoto();missingTag=false;
+assert(!el('crop').open,'不接受缺少版本的响应');
+failNext=true;await ctx.editStoredPhoto();
+assert(!el('crop').open&&!el('ivedit').disabled);
+el('ivedit').click();await flush();await flush();
+assert(el('crop').open&&!el('cropCopy').hidden);paint();
+assert(requests.some(r=>r.url==='/api/photo?name='+encodeURIComponent(stored)));
+assert.equal(el('cropname').textContent,stored);
+assert.equal(el('brightnessVal').textContent,'0');
+await ctx.cok();assert(!el('ask').open,'没有改动时不覆盖原图');
+slide('brightness',13);
+const abandoned=ctx.cok();assert(el('ask').open);
+el('ask').close();await abandoned;
+assert.equal(posts().length,0);assert(el('crop').open);
+for(const status of [412,404,503]){
+  photoStatus=status;
+  const denied=ctx.cok();el('askOK').click();await denied;
+  assert(el('crop').open&&!el('cropCopy').disabled&&!el('editFields').inert);
+  assert.equal(el('brightnessVal').textContent,'+13','保存失败保留草稿');
+}
+assert.equal(posts().length,3);
+photoStatus=200;
+const save=ctx.cok();el('askOK').click();await save;
+assert.equal(posts().length,4);
+const updated=posts().at(-1).opts;
+assert.equal(updated.method,'POST');
+assert.equal(updated.headers['If-Match'],savedTag);
+assert.equal(updated.headers['X-Name'],encodeURIComponent(stored));
+assert(new Uint8Array(await updated.body.arrayBuffer()).subarray(1078).every(v=>v===133));
+assert(!el('crop').open&&el('imgv').open);
+assert.equal(el('ivn').textContent,stored);
+await ctx.editStoredPhoto();paint();
+slide('brightness',-5);conflict=true;
+const copying=ctx.saveStoredPhoto(true);
+assert(el('editFields').inert&&el('cropOK').disabled);
+await ctx.saveStoredPhoto(true);await copying;
+const copies=requests.filter(r=>r.url==='/api/put').slice(-2);
+assert(copies.every(r=>r.opts.headers['X-Create-Only']==='1'));
+assert.equal(copies[1].opts.headers['X-Name'],'201_edit_2.bmp');
+assert.equal(el('ivn').textContent,'201_edit_2.bmp');
+assert.equal(posts().length,4);assert.equal(el('recent').hidden,false);
+el('imgv').close();
+assert(first.g.every(v=>v===142)&&second.g.every(v=>v===baseGray));
+await ctx.iEdit(0);paint();
+assert(el('cropCopy').hidden);assert.equal(el('cropOK').textContent,'应用调整');
+el('crop').close();
+Node.prototype.getContext=canvasContext;
+console.log('PASS: 卡上原图读取、过期响应、覆盖确认、版本冲突、另存副本、队列隔离');
 }
 console.log('ALL PASS: 控制台交互测试');
 

@@ -57,6 +57,7 @@ function bindAll() {
   on('ivprev','click',()=>ivStep(-1));
   on('ivnext','click',()=>ivStep(1));
   click('ivdel',deletePhoto);
+  click('ivedit',editStoredPhoto);
   click('ivfix',()=>fixPhoto(library.view));
   click('ivpush',ivPush);
   on('imgv','close',()=>{
@@ -100,7 +101,7 @@ function bindAll() {
   click('askOK',()=>{$('ask').returnValue='yes';$('ask').close()});
   for(const b of all('[data-close]'))b.addEventListener('click',()=>b.closest('dialog')?.close());
   for(const d of all('dialog'))d.addEventListener('click',e=>{
-    if(e.target!==d)return;
+    if(e.target!==d||(d.id==='crop'&&iBusy))return;
     const r=d.getBoundingClientRect();
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();
   });

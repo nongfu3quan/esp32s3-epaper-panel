@@ -262,9 +262,10 @@
   <button class="icon" id="ivnext" aria-label="下一张"><svg><use href="#next"/></svg></button>
  </div>
  <p id="ivhint" class="hint"></p>
- <div class="row">
+ <div class="row photo-actions">
   <button class="icon danger" id="ivdel" aria-label="删除照片" title="删除照片"><svg><use href="#trash"/></svg></button>
-  <button class="btn push" id="ivfix">固定</button>
+  <button class="btn push" id="ivedit"><svg><use href="#tune"/></svg><span id="ivEditLabel">编辑</span></button>
+  <button class="btn" id="ivfix">固定</button>
   <button class="btn primary slow" id="ivpush">立即上屏</button>
  </div>
 </dialog>
@@ -273,8 +274,8 @@
  <img id="zimg" alt="放大的屏幕预览">
 </dialog>
 <dialog id="crop" aria-labelledby="cropTitle cropname">
- <div class="row"><h2 id="cropTitle">编辑照片</h2><span id="cropname" class="ell hint"></span><button class="icon" data-close aria-label="关闭编辑"><svg><use href="#close"/></svg></button></div>
- <div class="photo-editor">
+ <div class="row"><h2 id="cropTitle">编辑照片</h2><span id="cropname" class="ell hint"></span><button class="icon" id="cropClose" data-close aria-label="关闭编辑"><svg><use href="#close"/></svg></button></div>
+ <div class="photo-editor" id="editFields">
   <div>
    <canvas id="cvc" width="800" height="480" tabindex="0" aria-label="裁切照片，拖动或用方向键移动，滚轮或双指缩放"></canvas>
    <div class="row crop-buttons">
@@ -299,7 +300,8 @@
  </div>
  <div class="row edit-actions">
   <span class="hint"><span id="cropStatus" role="status"></span><span class="edit-tip"> · 800 × 480　拖动调整位置，滚轮或双指缩放</span></span>
-  <button class="btn push" data-close>取消</button>
+  <button class="btn push" id="cropCancel" data-close>取消</button>
+  <button class="btn" id="cropCopy" hidden>另存副本</button>
   <button class="btn primary" id="cropOK">应用调整</button>
  </div>
 </dialog>
