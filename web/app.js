@@ -1,5 +1,5 @@
 'use strict';
-// The scripts share this document. Only the ESP32 is authoritative for
+// All four scripts share this document. Only the ESP32 is authoritative for
 // playback, completion, and persisted settings.
 const $ = id => document.getElementById(id);
 const all = selector => Array.from(document.querySelectorAll(selector));
@@ -100,8 +100,7 @@ async function request(url,options={},timeout=12000) {
     if(!response.ok) {
       const detail=await response.text();
       const known={409:'已存在同名照片',413:'照片太大',503:'设备正忙，请稍后重试',507:'内存不足或 SD 卡写入失败'};
-      const message=url.startsWith('/api/files')?detail:known[response.status]||detail;
-      const err=new Error(message||'设备返回 '+response.status);
+      const err=new Error(known[response.status]||detail||'设备返回 '+response.status);
       err.status=response.status;
       throw err;
     }
@@ -219,7 +218,7 @@ function connection(state,label){
   show('offline',state==='err');
 }
 async function poll() {
-  if(document.hidden||ui.polling||iBusy||files.transferring) return;
+  if(document.hidden||ui.polling||iBusy) return;
   ui.polling=true;ui.requested=Date.now();
   const generation=ui.generation;
   let s;
@@ -255,7 +254,6 @@ async function poll() {
   }
   render(s);
   if(reconnect && ui.tab==='device')fsLoad();
-  if(ui.tab==='files' && (reconnect||!prev||s.up<prev.up))readFiles();
   if(ui.tab==='home')shot();
   galleryState(s,prev,reconnect);
 }
@@ -265,18 +263,17 @@ function navigate(tab) {
 }
 function route() {
   const name=location.hash.slice(1);
-  const tab=['home','gallery','rotation','device','files'].includes(name)?name:'home';
+  const tab=['home','gallery','rotation','device'].includes(name)?name:'home';
   ui.tab=tab;
-  for(const d of all('dialog[open]'))if(d.id!=='fileTransfer')d.close();
+  for(const d of all('dialog[open]'))d.close();
   for(const v of all('.view')) v.hidden=v.id!=='pane-'+tab;
   for(const a of all('nav a')) {
-    if(a.hash==='#'+(tab==='files'?'device':tab))a.setAttribute('aria-current','page');
+    if(a.hash==='#'+tab)a.setAttribute('aria-current','page');
     else a.removeAttribute('aria-current');
   }
   window.scrollTo(0,0);
   drawTimer();
   if(tab==='device'&&!ui.offline)fsLoad();
-  filesRoute();
   if(tab==='home')shot();
   galleryRoute();
 }
@@ -470,31 +467,11 @@ function buildControls() {
     $('colors').append(b);
   }
 }
-function renderMemory(s) {
-  function meter(id,total,free,low,block) {
-    const available=Number.isFinite(total)&&total>0&&Number.isFinite(free);
-    const pct=available?Math.max(0,Math.min(1,1-free/total)):0;
-    text(id+'Ratio',available?'已用 '+Math.round(pct*100)+'%':'');
-    text(id+'Amount',available?'可用 '+size(free)+' / '+size(total):
-      total===0?'未检测到':Number.isFinite(free)?'可用 '+size(free):'—');
-    text(id+'More',available?'最低可用 '+size(low)+' · 最大连续块 '+size(block):'');
-    progress(id+'Bar',pct);
-  }
-  meter('heap',s.heap,s.free,s.heapMin,s.heapMax);
-  meter('ps',s.psram,s.psFree,s.psMin,s.psMax);
-  const app=s.appCap>0 && s.appSize>0 && s.appSize<=s.appCap;
-  text('flashInfo',size(s.flash)+(s.flashHz?' · '+s.flashHz/1e6+' MHz':''));
-  text('appAmount',app?'程序占用 '+size(s.appSize)+' / '+size(s.appCap):'—');
-  progress('appBar',app?s.appSize/s.appCap:0);
-  text('appMore',app?'当前应用分区剩余 '+size(s.appCap-s.appSize):'');
-  text('diskSpace',s.sdt?'可用 '+size(s.sdt-s.sdu)+' / '+size(s.sdt):'');
-}
 function renderDevice(s) {
-  renderMemory(s);
   const cards=$('cards');
   const entries=[
     ['显示屏','7.5″ · 800 × 480'],['控制器','ESP32-S3'],['局域网地址',s.ip],
-    ['显示模式',MODES[s.mode]],['连续运行',uptime(s.up)]
+    ['显示模式',MODES[s.mode]],['连续运行',uptime(s.up)],['空闲内存',size(s.free)]
   ];
   if(!cards.childElementCount)for(const [name] of entries) {
     const row=element('div');row.append(element('dt','',name),element('dd'));cards.append(row);

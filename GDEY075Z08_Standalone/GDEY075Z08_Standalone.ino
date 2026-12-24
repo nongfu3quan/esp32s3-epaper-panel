@@ -458,8 +458,9 @@ void setup()
     Serial.println("wd: task creation failed");
   beat();
 
-  const esp_partition_t* ap = esp_ota_get_running_partition();
-  if (ap) Serial.printf("app %u / %u B\n", (unsigned)webAppBytes(), (unsigned)ap->size);
+  const esp_partition_t* ap = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                                      ESP_PARTITION_SUBTYPE_ANY, NULL);
+  if (ap) Serial.printf("app %u / %u B\n", (unsigned)ESP.getSketchSize(), (unsigned)ap->size);
 
   panelBegin();
   // 先把 WiFi 拉起来再全刷：26 s 三色全刷期间射频在后台关联，全刷完通常已连上

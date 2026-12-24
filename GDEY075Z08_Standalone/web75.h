@@ -2,7 +2,6 @@
 // 缩略图、文件列表和上传持 SD 锁，发送响应前放锁。
 #pragma once
 #include <WebServer.h>
-#include <esp_ota_ops.h>
 #include <MD5Builder.h>
 #include <memory>
 #include <freertos/queue.h>
@@ -11,7 +10,7 @@
 static WebServer web(80);
 
 enum class Action : uint8_t { City, Countdown, Wifi, Turn, FrameInterval, Fix, Cast,
-                              Pages, Jump, Refresh, ClearQuote, Market, Deleted, Renamed };
+                              Pages, Jump, Refresh, ClearQuote, Market, Deleted };
 struct WebCommand {
   Action action;
   int value = 0;
@@ -28,7 +27,6 @@ static Cfg publishedCfg;
 static char publishedImage[sizeof(Cfg::imgFix)] = "";
 static uint64_t gSdTotal = 0, gSdUsed = 0;
 static uint32_t gSdStatAt = 0;
-static std::atomic<bool> webCheckSd{false};
 
 static void webPublishCfg()
 {
@@ -159,31 +157,6 @@ static void webDiskStats()
   portEXIT_CRITICAL(&stateMux);
 }
 
-static uint32_t webAppBytes()
-{
-  // 校验镜像需要读 Flash，只在启动时查询一次。
-  static const uint32_t bytes = ESP.getSketchSize();
-  return bytes;
-}
-
-static void memoryStats(JsonDocument& doc)
-{
-  static const esp_partition_t* app = esp_ota_get_running_partition();
-  static const uint32_t flash = ESP.getFlashChipSize(), speed = ESP.getFlashChipSpeed();
-  doc["free"] = ESP.getFreeHeap(); // 保留旧版字段
-  doc["heap"] = ESP.getHeapSize();
-  doc["heapMin"] = ESP.getMinFreeHeap();
-  doc["heapMax"] = ESP.getMaxAllocHeap();
-  doc["psram"] = ESP.getPsramSize();
-  doc["psFree"] = ESP.getFreePsram();
-  doc["psMin"] = ESP.getMinFreePsram();
-  doc["psMax"] = ESP.getMaxAllocPsram();
-  doc["flash"] = flash;
-  doc["flashHz"] = speed;
-  doc["appSize"] = webAppBytes();
-  doc["appCap"] = app ? app->size : 0;
-}
-
 static void handleState()
 {
   char current[sizeof(publishedImage)];
@@ -215,7 +188,7 @@ static void handleState()
   doc["rssi"] = WiFi.RSSI();
   doc["ip"] = WiFi.localIP().toString();
   doc["bright"] = gLedBright;
-  memoryStats(doc);
+  doc["free"] = ESP.getFreeHeap();
   doc["up"] = millis() / 1000;
   doc["city"] = c.city;
   doc["pay"] = c.payday;
@@ -748,34 +721,8 @@ static void handleWifiConnect()
 }
 
 // 仅 appTask 修改 cfg、页面和时钟。批量处理时只写一次卡，I/O 期间新到的消息留到下一次。
-static void webPhotoRenamed(const WebCommand& c)
-{
-  if (gImgLast.equalsIgnoreCase(c.text)) gImgLast = c.extra;
-  portENTER_CRITICAL(&stateMux);
-  if (!strcasecmp(publishedImage, c.text)) memcpy(publishedImage, c.extra, sizeof(publishedImage));
-  portEXIT_CRITICAL(&stateMux);
-}
-
-// 只有主任务能安全地关闭日志和字体句柄。先排除抢锁失败或短时忙，
-// 确认根目录确实打不开才重新挂载，不必等下一次相框换图。
-static void webRecoverSd()
-{
-  static uint32_t last = 0;
-  if (!webCheckSd.load() || millis() - last < 5000U) return;
-  SdGuard guard(0);
-  if (!guard.held || !webCheckSd.exchange(false)) return;
-  last = millis();
-  FF_DIR root;
-  if (sdOk && f_opendir(&root, "/") == FR_OK) {
-    f_closedir(&root);
-    return;
-  }
-  if (imgRemount()) webDiskStats();
-}
-
 static void webApplyPending()
 {
-  webRecoverSd();
   if (millis() - gSdStatAt > 30000U) {
     gSdStatAt = millis();
     webDiskStats();
@@ -831,11 +778,9 @@ static void webApplyPending()
         copyUtf8(cfg.imgFix, sizeof(cfg.imgFix), c.text);
         save = true;
         break;
-      case Action::Renamed:
       case Action::Deleted:
-        if (c.action == Action::Renamed) webPhotoRenamed(c);
         if (String(cfg.imgFix).equalsIgnoreCase(c.text)) {
-          copyUtf8(cfg.imgFix, sizeof(cfg.imgFix), c.extra); // 删除时 extra 为空
+          cfg.imgFix[0] = 0;
           save = true;
         }
         break;
@@ -963,8 +908,6 @@ static void handleRoot()
   web.send_P(200, "text/html; charset=utf-8", (PGM_P)WEB_HTML_GZ, sizeof(WEB_HTML_GZ));
 }
 
-#include "files75.h"
-
 static void webBegin()
 {
   webCommands = xQueueCreate(12, sizeof(WebCommand));
@@ -974,9 +917,8 @@ static void webBegin()
   gShotFile = (uint8_t*)heap_caps_malloc(SNAP_MAX, MALLOC_CAP_SPIRAM);
   webDiskStats();
   gSdStatAt = millis();
-  static const char* upKeys[] = {"X-Name", "X-Create-Only", "If-Match", "X-SD-Revision", "X-Path"};
-  web.collectHeaders(upKeys, sizeof(upKeys) / sizeof(upKeys[0]));
-  card::routes();
+  static const char* upKeys[] = {"X-Name", "X-Create-Only", "If-Match"};
+  web.collectHeaders(upKeys, 3);
   web.on("/", handleRoot);
   web.on("/api/state", handleState);
   web.on("/api/shot", handleShot);

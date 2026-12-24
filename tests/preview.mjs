@@ -5,8 +5,6 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {gzipSync} from 'node:zlib';
 import {page} from '../tools/pack-web.mjs';
-import {mockCard,memory} from './card-fixture.mjs';
-const card=mockCard();
 
 const lev=readFileSync(new URL('../GDEY075Z08_Standalone/levels75.h',import.meta.url),'utf8');
 const mode=+(lev.match(/IMG_MAP_MODE (\d+)/)||[0,0])[1];
@@ -18,7 +16,7 @@ const list=['山间晨雾','北方的湖','黄昏','远山','日出','雨后','�
 const names=Array.from({length:26},(_,i)=>(i+1).toString().padStart(2,'0')+'_'+list[i%list.length]+'.bmp');
 const data={mode:1,page:7,cur:names[0],fix:'',turn:200,ieve:300,rev:9,gver:0,led:'auto',bright:55,
   rssi:-42,pm:63,seq:'0,1,2,3,4,5',ssid:'Studio Wi-Fi',city:'秦皇岛',pay:15,cdn:'旅行',cdd:'2028-05-01',
-  ip:'192.168.1.75',...memory,sdu:131203072,sdt:31260147712,live:false,pending:false,fl:0,save:1};
+  ip:'192.168.1.75',free:155172,sdu:131203072,sdt:31260147712,live:false,pending:false,fl:0,save:1};
 let change=null,seen=Date.now()-55000;
 function queue(photo,page=7) {
   change={photo,page,start:Date.now()};
@@ -54,13 +52,6 @@ const server=createServer(async(req,res)=>{
   const json=v=>send('application/json',JSON.stringify(v));
   const ok=()=>send('text/plain; charset=utf-8','已提交');
   if(req.headers.host!==new URL(base).host)return send('text/plain','Bad host',400);
-  if(path.startsWith('/api/files')){
-    const parts=[];
-    for await(const chunk of req)parts.push(chunk);
-    const reply=await card(new Request(url,{method:req.method,headers:req.headers,
-      body:req.method==='POST'?Buffer.concat(parts):undefined}));
-    return send(reply.headers.get('content-type'),Buffer.from(await reply.arrayBuffer()),reply.status);
-  }
   if(path==='/')return send('text/html; charset=utf-8',gzipSync(page()),200,{'Content-Encoding':'gzip'});
   if(path==='/api/ref')return json({ref,shadow:1.2,mode:2,pm:0});
   if(path==='/api/photo'&&req.method==='GET'){

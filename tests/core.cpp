@@ -16,7 +16,6 @@
 #include "lru75.h"
 #include "replace75.h"
 #include "sdlist75.h"
-#include "sdpath75.h"
 
 static void readSpanTests() {
   std::array<uint8_t,12800> buf{};
@@ -457,35 +456,7 @@ static void serialTests() {
   std::cout<<"PASS: serial reset requires two complete commands, expires and cancels safely\n";
 }
 
-static void cardPathTests() {
-  using namespace card;
-  auto valid=[](const std::string& path){return pathOK(path.c_str(),path.size());};
-  assert(valid("/") && valid("/相册 2026/12 月/#冬至 + 100%.bmp"));
-  assert(uploadPart("/.epd-upload-b.part") && uploadPart("/.epd-upload-1234abcd.part"));
-  for (const char* path: {"/.epd-upload-.part", "/.epd-upload-a.part.bak", "/.epd-upload-xyz.part",
-       "/.epd-upload-123456789.part", "/docs/.epd-upload-a.part", "/config.json", "/.epd-upload-a/.part"})
-    assert(!uploadPart(path));
-  for (const char* path: {"", "img/a.bmp", "/.", "/..", "/img/..", "/a//b", "/img/", "/. ",
-        "/a\\b", "/a:b", "/a*b", "/ab.", "/b /c", "/ a", "/x\n", "/abc\x7f", "/\xc0\xaf",
-        "/\xed\xa0\x80", "/\xe4\xb8", "/\xf4\x90\x80\x80"}) assert(!valid(path));
-  assert(!valid(std::string("/a\0b",4)));
-  const std::string longest="/"+std::string(255,'a');
-  assert(valid(longest) && !valid(longest+"a"));
-  assert(valid(longest+longest+longest) && !valid(longest+longest+longest+"/x"));
-  assert(!nameOK("abc/d",5) && nameOK("冬至",6));
-  for (const char* p: {"/config.json","/CONFIG.BAK","/Config.tmp","/.EPD-UPLOAD-abc.part",
-       "/System Volume Information","/$RECYCLE.BIN"}) assert(accessFor(p)==Access::Private);
-  for (const char* p: {"/","/img","/FONTS/msyh.ttc","/fonts/ui.ttc","/BOOT.LOG.1",
-       "/weather.tmp","/quotes/cache.txt","/img/old.bmp.bak","/img/NEW.BMP.PART"})
-    assert(accessFor(p)==Access::ReadOnly);
-  assert(accessFor("/docs/config.json")==Access::Normal && accessFor("/img/test.bmp")==Access::Normal);
-  assert(photo("/IMG/测试.BMP") && !photo("/img/x/a.bmp") && !photo("/img/x.bmp.bak"));
-  assert(contains("春天 2026.BMP","天 2") && contains("a.BMP","bmp") && !contains("冬至","夏至"));
-  std::cout<<"PASS: SD paths, UTF-8, file protection, gallery names and search\n";
-}
-
 int main() {
-  cardPathTests();
   serialTests();
   configTests();
   writeTests();

@@ -49,7 +49,6 @@ static int firstPage(){return firstEnabled(cfg);}
 static bool cfgSaveSd(){++saves;return saveOk;}
 static bool geocodeCity(const char*,float&,float&){return false;}
 static void webDiskStats(){} static void webPublishCfg(){}
-static void webRecoverSd(){}
 static void wifiJoin(int){} static void beat(){} static void clearQuoteCache(){}
 static void dropPrefetch(){}
 static bool validClock(const struct tm& t) { return t.tm_year >= 123; }
@@ -59,8 +58,6 @@ static const char* PAGE_NAMES[PAGE_COUNT]={};
 static uint32_t gFtSdReads,gFtGlyphLoads;
 struct Env {WxData* wx;int* alm;int tiles,tileN,news,newsN,newsSrc,quote,quoteSrc;struct tm now;};
 static void webApplyPending();
-static std::string renamedImage;
-static void webPhotoRenamed(const WebCommand& c){renamedImage=c.extra;}
 static void svcTick(){if(atTick)atTick();webApplyPending();}
 static void showImageOnce(const char* name){
   photos.push_back(*name?name:cfg.imgFix);
@@ -148,10 +145,7 @@ int main(){
   queue.push_back({Action::Jump,8,false,"info.bmp"});
   appLoop();
   assert(photos.size()==7 && photos.back()=="info.bmp" && screens.back()==1 && modeInfo());
-  queue.push_back({Action::Renamed,0,false,"FIXED.BMP","new.bmp"});
-  webApplyPending();
-  assert(renamedImage=="new.bmp" && !strcmp(cfg.imgFix,"new.bmp"));
-  queue.push_back({Action::Deleted,0,false,"new.bmp"});
+  queue.push_back({Action::Deleted,0,false,"FIXED.BMP"});
   webApplyPending();
   assert(!*cfg.imgFix);
   saveOk=false;

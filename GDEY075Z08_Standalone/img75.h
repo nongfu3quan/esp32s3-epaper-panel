@@ -23,7 +23,6 @@ static uint8_t* gImgOld = nullptr;   // 48000 字节：本轮不再驱动的有�
 // 网页只读进度，0 空闲，1 读图，2 清屏，3..87 对应灰阶第 1..85 轮。
 static std::atomic<uint8_t> gPhotoStep{0};
 static GalleryIndex gGallery;
-static uint32_t gSdMountId = 0; // 仅在卡锁内访问，重挂后不再触碰上一卷的文件句柄
 // Only the web task owns thumbnail names and buffers. A remount requests invalidation.
 static std::atomic<bool> gThumbReset{false};
 static String   gImgLast;            // 上一轮出过哪张，避免连着重复
@@ -52,7 +51,6 @@ static bool imgRemount()
   Serial.println("SD remount");
   sdLogClose();
   ftCloseSd();
-  ++gSdMountId;
   gGallery.changed();
   gThumbReset = true;
   SD.end();
