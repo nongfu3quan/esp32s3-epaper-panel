@@ -13,9 +13,8 @@
 #define SD_SCK   47
 #define SD_MOSI  42   // 48 让给板载 WS2812（原 MOSI 在 48，与 RGB 灯同脚）
 #define SD_MISO  14
-// 优先使用原卡速。挂载成功未必能稳定连续读，载入字库前还要检查实际读速。
-// 50 MHz 为 Arduino SD 库的频率上限；ESP32-S3 SPI 硬件分频从 80 MHz 源只能出 40 MHz，实际跑 40 MHz。
-#define SD_FREQ  50000000UL
+// 高速只读探测通过时，Wi-Fi 连续收发仍可能出现读写错误。只调整卡的 HSPI。
+#define SD_FREQ  10000000UL
 #define SD_LOG   "/boot.log"
 #define SD_LOG1  "/boot.log.1"
 #define SD_LOG_MAX  (64UL * 1024UL)    // rotate at 64 KB, two generations = 128 KB cap
@@ -124,11 +123,10 @@ static bool sdProbe(uint32_t khz)
   return ok;
 }
 
-// 只调整 SD 自己的时钟和数据脚，不动屏幕总线。优先尝试较缓的边沿，
-// 随后回到默认驱动档位。在关掉所有文件后才能切换频率并重新挂载。
+// 只调整 SD 自己的时钟和数据脚。关闭所有文件后才能切换频率并重新挂载。
 struct SdMode { uint32_t hz; gpio_drive_cap_t drive; };
 static constexpr SdMode sdModes[] = {
-  {SD_FREQ, GPIO_DRIVE_CAP_0}, {SD_FREQ, GPIO_DRIVE_CAP_1}, {SD_FREQ, GPIO_DRIVE_CAP_DEFAULT},
+  {SD_FREQ, GPIO_DRIVE_CAP_1}, {SD_FREQ, GPIO_DRIVE_CAP_DEFAULT}, {SD_FREQ, GPIO_DRIVE_CAP_0},
   {4000000, GPIO_DRIVE_CAP_0}, {4000000, GPIO_DRIVE_CAP_DEFAULT}, {2000000, GPIO_DRIVE_CAP_0}
 };
 static unsigned sdModeIndex = 0;

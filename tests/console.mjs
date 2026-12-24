@@ -1,10 +1,12 @@
 // 在离线环境里跑真正的控制台：从 web_assets.h 解出页面，用自己的迷你 DOM 跑
-// app.js / gallery.js / upload.js / init.js，HTTP 用固定装置代替。
+// app.js / gallery.js / upload.js / files.js / init.js，HTTP 用固定装置代替。
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import vm from 'node:vm';
 import {page} from '../tools/pack-web.mjs';
+import {mockCard,memory} from './card-fixture.mjs';
+const card=mockCard();
 
 const root = new URL('../GDEY075Z08_Standalone/',import.meta.url);
 const assets = readFileSync(new URL('web_assets.h',root),'utf8');
@@ -14,11 +16,11 @@ const html = gunzipSync(bytes).toString();
 // ---- 解包完整性 ----
 assert(!/<script src=|<link rel="stylesheet"/.test(html),'页面里还留着外链资源');
 const blocks = [...html.matchAll(/<script>\n([\s\S]*?)<\/script>/g)].map(m=>m[1]);
-assert.equal(blocks.length,4,'应内联 4 段脚本（app/gallery/upload/init）');
+assert.equal(blocks.length,5,'应内联 5 段脚本（app/gallery/upload/files/init）');
 assert(html.includes('<style>')&&html.includes('</style>'));
 assert.equal(html,page());
 assert(bytes.length<48063,'控制台传输量超过原始页面');
-console.log('PASS: packed console '+Buffer.byteLength(html)+' bytes, gzip '+bytes.length+' bytes, 4 inline scripts');
+console.log('PASS: packed console '+Buffer.byteLength(html)+' bytes, gzip '+bytes.length+' bytes, 5 inline scripts');
 
 // ---- 迷你 DOM ----
 class ClassList {
@@ -206,6 +208,7 @@ class FakeImage extends Node{
 }
 async function fetch(url,opts){
   requests.push({url,opts});
+  if(url.startsWith('/api/files'))return card(new Request('http://localhost'+url,opts));
   if(failNext){failNext=false;return new Response('SD busy',{status:503})}
   if(url==='/api/ref')return Response.json(calibration);
   if(url.startsWith('/api/photo?name='))return new Response(new Uint8Array(385078),{
@@ -663,6 +666,84 @@ assert(el('cropCopy').hidden);assert.equal(el('cropOK').textContent,'应用调�
 el('crop').close();
 Node.prototype.getContext=canvasContext;
 console.log('PASS: 卡上原图读取、过期响应、覆盖确认、版本冲突、另存副本、队列隔离');
+}
+// ---- 资源与 SD 文件 ----
+{
+  ctx.renderMemory({...memory,psram:0});
+  assert.equal(el('psAmount').textContent,'未检测到');
+  ctx.renderMemory(memory);
+  assert.equal(el('psAmount').textContent,'可用 5 MB / 8 MB');
+  assert.equal(el('psRatio').textContent,'已用 38%');
+  assert.match(el('heapMore').textContent,/最低可用.*最大连续块 112 KB/);
+  assert.equal(el('flashInfo').textContent,'16 MB · 80 MHz');
+  assert.equal(el('appAmount').textContent,'程序占用 1.7 MB / 14 MB');
+  const table=el('fileRows');
+  const rows=()=>table.children;
+  const row=n=>rows().find(x=>x.firstChild.title===n);
+  const ready=async()=>{await flush();await flush()};
+  ctx.location.hash='#files';ctx.route();await ready();
+  assert.equal(el('pane-files').hidden,false);
+  assert.equal(row('config.json').lastElementChild.childElementCount,1);
+  assert.equal(row('config.json').lastElementChild.firstChild.textContent,'已保护');
+  const part=row('.epd-upload-123abc.part').lastElementChild;
+  assert.equal(part.childElementCount,2);
+  assert.equal(part.firstChild.textContent,'未完成');
+  assert.equal(part.lastElementChild.getAttribute('aria-label'),'清理 .epd-upload-123abc.part');
+  assert.equal(row('boot.log').lastElementChild.firstChild.getAttribute('aria-label'),'下载 boot.log');
+  row('文档').firstChild.click();await ready();
+  assert.equal(rows().length,24);
+  assert.equal(el('filePage').textContent,'1 / 2');
+  el('fileNext').click();await ready();
+  assert.equal(rows().length,4);assert(el('fileNext').disabled);
+  el('findFile').value='笔记 2.TXT';await ctx.readFiles();
+  assert(row('笔记 2.txt'));assert.equal(rows().length,1);
+  ctx.goDir('/文档/示例文件夹');await ready();
+  assert.match(el('fileNote').textContent,/空文件夹/);
+  el('newDir').click();el('fileName').value='../x';await ctx.applyName();
+  assert(el('fileNameBox').open && el('fileError').textContent);
+  el('fileName').value='冬天 & 春天';await ctx.applyName();await ready();
+  assert(row('冬天 & 春天'));
+  el('newDir').click();el('fileName').value='冬天 & 春天';await ctx.applyName();
+  assert.match(el('fileError').textContent,/同名文件或目录/);
+  el('fileNameBox').close();
+  const binary=Uint8Array.from({length:35001},(_,i)=>i%256);
+  let received;
+  ctx.URL.createObjectURL=blob=>{received=blob;return 'blob:download'};
+  ctx.XMLHttpRequest=class{
+    upload={};headers={};
+    open(method,url){Object.assign(this,{method,url})}
+    setRequestHeader(k,v){this.headers[k]=v}
+    async send(file){
+      const reply=await fetch(this.url,{method:this.method,body:file,headers:this.headers});
+      this.status=reply.status;
+      if(this.responseType==='blob')this.response=await reply.blob();
+      else this.responseText=await reply.text();
+      this.onload();
+    }
+  };
+  const n='图片 + 50% #1.bin',empty='空文件.txt';
+  await ctx.transferFiles([Object.assign(new Blob([binary]),{name:n}),
+    Object.assign(new Blob([]),{name:empty}),Object.assign(new Blob(['other']),{name:n})]);
+  assert(row(n)&&row(empty));assert.equal(rows().length,3);
+  assert.equal(row(empty).children[1].textContent,'0 B');
+  await ctx.transferFiles([{n,s:binary.length}],true);
+  assert.deepEqual(new Uint8Array(await received.arrayBuffer()),binary);
+  const item={n,dir:false};
+  ctx.nameFile(item);el('fileName').value='新文件.bin';await ctx.applyName();await ready();
+  assert(!row(n)&&row('新文件.bin'));
+  const newItem={n:'新文件.bin',dir:false};
+  const cancelled=ctx.removeFile(newItem);el('ask').close();await cancelled;
+  assert(row('新文件.bin'));
+  const pending=ctx.removeFile(newItem);el('askOK').click();await pending;await ready();
+  assert(!row('新文件.bin'));assert(row(empty));
+  // 另一台设备在编辑对话框打开时先修改卡，旧版本不能保存。
+  ctx.nameFile({n:empty});el('fileName').value='过期.txt';
+  const prev=await (await fetch('/api/files?path=%2F')).json();
+  await fetch('/api/files/change',{method:'POST',headers:{'X-SD-Revision':prev.stamp},
+    body:new URLSearchParams({op:'mkdir',path:'/',name:'new'})});
+  await ctx.applyName();await ready();
+  assert(row(empty)&&!row('过期.txt'));assert(!el('fileNameBox').open);
+  console.log('PASS: 内存与 Flash、SD 分页与搜索、保护、重名、批量上传、二进制下载、改名、确认删除、版本冲突');
 }
 console.log('ALL PASS: 控制台交互测试');
 

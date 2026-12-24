@@ -15,6 +15,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Host compilation failed.' }
     & ./.test/core.exe
     if ($LASTEXITCODE -ne 0) { throw 'Firmware tests failed.' }
+    # Run the board's transfer code with injected disk errors. Only the HTTP request setup is omitted.
+    $sd = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/files75.h'))
+    $stream = [regex]::Match($sd, '(?ms)^constexpr size_t Chunk = .*?^};').Value
+    $upload = [regex]::Match($sd, '(?ms)^struct Upload : Stream .*?^};').Value
+    if (-not $stream -or -not $upload) { throw 'Missing SD transfer definitions.' }
+    $upload = [regex]::Replace($upload, '(?ms)^  int begin\(\).*?^  }', '')
+    Set-Content -LiteralPath '.test/sdtransfer.inc' -Encoding UTF8 -Value @($stream,$upload)
+    & g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -IGDEY075Z08_Standalone -I.test tests/sdtransfer.cpp -o .test/sdtransfer.exe
+    if ($LASTEXITCODE -ne 0) { throw 'SD transfer compilation failed.' }
+    & ./.test/sdtransfer.exe
+    if ($LASTEXITCODE -ne 0) { throw 'SD transfer tests failed.' }
     # Exercise the firmware functions themselves with fake time and peripherals, without maintaining a second scheduler.
     $ino = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/GDEY075Z08_Standalone.ino'))
     $web = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/web75.h'))

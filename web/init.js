@@ -101,7 +101,7 @@ function bindAll() {
   click('askOK',()=>{$('ask').returnValue='yes';$('ask').close()});
   for(const b of all('[data-close]'))b.addEventListener('click',()=>b.closest('dialog')?.close());
   for(const d of all('dialog'))d.addEventListener('click',e=>{
-    if(e.target!==d||(d.id==='crop'&&iBusy))return;
+    if(e.target!==d||d.id==='fileTransfer'||(d.id==='crop'&&iBusy)||(d.id==='fileNameBox'&&files.changing))return;
     const r=d.getBoundingClientRect();
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();
   });
@@ -110,13 +110,14 @@ function bindAll() {
     if(!$('wifiDetails').open&&$('pw').type==='text')togglePass();
   });
   bindUpload();
+  bindFiles();
   window.addEventListener('hashchange',route);
   for(const link of all('nav a'))link.addEventListener('click',()=>{
     if(link.hash==='#'+ui.tab)window.scrollTo(0,0);
   });
   document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();thumbStep()}});
   window.addEventListener('beforeunload',e=>{
-    if(!iBusy&&!IMGS.length&&!Object.values(ui.dirty).some(Boolean))return;
+    if(!iBusy&&!files.transferring&&!files.changing&&!IMGS.length&&!Object.values(ui.dirty).some(Boolean))return;
     e.preventDefault();e.returnValue=true;
   });
 }
