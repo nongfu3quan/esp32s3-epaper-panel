@@ -3,7 +3,7 @@
 // playback, completion, and persisted settings.
 const $ = id => document.getElementById(id);
 const all = selector => Array.from(document.querySelectorAll(selector));
-const on = (id,event,fn) => $(id).addEventListener(event,fn);
+const on = (id,event,fn,options) => $(id).addEventListener(event,fn,options);
 const click = (id,fn) => on(id,'click',fn);
 const show = (id,yes) => { $(id).hidden = !yes; };
 const text = (id,value) => {
@@ -14,11 +14,37 @@ const encode = encodeURIComponent;
 const pad = n => String(n).padStart(2,'0');
 const bytes = n => new TextEncoder().encode(n).length;
 const PAGES = ['天气','日历·黄历','行情','倒计时','金句','热点'];
+const PAGE_ICONS=['weather','calendar','chart','clock','quote','news'];
+function pageIcon(id) {
+  const icon=element('span','page-icon');
+  icon.innerHTML='<svg aria-hidden="true"><use href="#'+PAGE_ICONS[id]+'"/></svg>';
+  return icon;
+}
+function theme(dark) {
+  // The browser may deny storage in private browsing or a local preview.
+  document.documentElement?.classList.toggle('dark',dark);
+  pressed($('theme'),dark);
+  $('theme').title=dark?'切换到浅色模式':'切换到深色模式';
+  $('themeColor').setAttribute('content',dark?'#101918':'#f2f5f2');
+}
+function initTheme() {
+  let dark=!!window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  try {
+    const pref=localStorage.getItem('ink-theme');
+    if(pref)dark=pref==='dark';
+  }catch{}
+  theme(dark);
+  click('theme',()=>{
+    const on=$('theme').getAttribute('aria-pressed')!=='true';
+    theme(on);
+    try{localStorage.setItem('ink-theme',on?'dark':'light')}catch{}
+  });
+}
 const ALL_PAGES=(1<<PAGES.length)-1;
 const MODES = ['信息轮播','电子相框'];
 const ui = {
   state:null, tab:'home', synced:0, requested:0, offline:true, failures:0, polling:false,
-  generation:0, action:null, lastShot:-1, shotBusy:false, saving:{}, dirty:{}
+  generation:0, epoch:0, action:null, lastShot:-1, shotBusy:false, saving:{}, dirty:{}
 };
 
 function element(tag,cls,value) {
@@ -146,6 +172,7 @@ function stageLabel(s) {
 function drawTimer() {
   const s=ui.state;
   if(!s) return;
+  updateUploadControls();
   const photo=s.page===7;
   const total=s.mode?s.ieve:photo?15:s.turn;
   const waiting=inProgress(s),active=waiting&&!ui.offline;
@@ -155,6 +182,7 @@ function drawTimer() {
   text('timeLabel',ui.offline?'暂停同步':active?'刷新进度':s.mode?(s.fix?'下次刷新':'下次换图'):photo?'返回轮播':'下次翻页');
   text('countdown',noTimer?'--:--':active?label:asClock(left));
   $('countdown').classList.toggle('working',active);
+  $('countdown').classList.toggle('long',left>=3600);
   progress('meter',noTimer?0:active?(s.stage>=3?(s.stage-2)/(s.nlv||37):0):1-left/total,active&&!(s.stage>=3));
   const refreshing=active&&(s.busy||s.fl||ui.action);
   const stale=ui.lastShot!==s.rev&&ui.lastShot>=0&&!ui.offline;
@@ -163,25 +191,43 @@ function drawTimer() {
   show('job',active&&ui.tab!=='home');
   text('jobt',label);
   for(const el of all('.slow')) el.disabled=ui.offline||waiting||iBusy;
-  $('pinCurrent').disabled=!!(ui.offline||s.pending||stale);
-  $('shotreload').disabled=ui.offline||ui.shotBusy||!s.rev;
+  const locked=ui.offline||waiting||stale||iBusy||!s.rev;
+  $('pinCurrent').disabled=locked||library.fixing;
+  $('editCurrent').disabled=locked||library.readingPhoto;
+  $('shotreload').disabled=ui.offline||ui.shotBusy||iBusy||!s.rev;
+  $('shotreload').classList.toggle('loading',ui.shotBusy);
+  $('expand').disabled=$('shotwrap').disabled=!currentShotURL;
+  $('intervalBtn').disabled=ui.offline||s.pending||iBusy;
+  if($('imgv').open)detailControls();
+  $('reloadGallery').disabled=library.loading||iBusy||ui.offline;
+  $('unpin').disabled=library.fixing||s.pending||iBusy||ui.offline;
+  updateDraftButtons();
 }
 async function runScreen(url,title) {
   if(!canStart()) return false;
+  const from=ui.tab;
   const current={title,rev:ui.state.rev,started:Date.now(),sent:false};
   ui.action=current;
   drawTimer();
   const ok=await act(url,false);
   if(!ok){ui.action=null;drawTimer();return false}
   current.sent=true;
-  if(ui.tab!=='home') navigate('home');
+  if(ui.tab===from&&from!=='home') navigate('home');
   return true;
 }
 async function setMode(mode) {
   if(!canStart()||ui.state.mode===mode) return;
-  if(!mode&&ui.dirty.order) {toast('请先保存或撤销轮播设置');navigate('rotation');return}
-  if(!await ask('切换到'+MODES[mode]+'？',mode?'将刷新整屏并从图库显示一张照片，通常需要 40 多秒。':'将刷新整屏，从已启用的第一个信息页开始播放。','切换模式')) return;
-  await runScreen('/api/cast?mode='+(mode?'frame':'info'),'正在切换模式');
+  if(!mode&&ui.dirty.order) {
+    if(ui.tab!=='rotation'){navigate('rotation');toast('请先确认轮播顺序和停留时间');return}
+    if(ui.saving.order||!valid('turn'))return;
+    const draft=fieldStamp('order');
+    if(!await ask('保存并开始轮播？','设备确认保存后，将从「'+PAGES[order[0]]+'」开始轮播。','保存并开始'))return;
+    if(ui.tab==='rotation'&&draft===fieldStamp('order')&&canStart())saveRotation(true);
+    return;
+  }
+  const message=mode?'将从图库显示一张照片，整屏刷新约需 40 秒。':'将从已启用的第一个信息页开始播放。';
+  if(!await ask('切换到'+MODES[mode]+'？',message,'切换模式'))return;
+  if(ui.state.mode!==mode)await runScreen('/api/cast?mode='+(mode?'frame':'info'),'正在切换模式');
 }
 
 let currentShotURL='';
@@ -189,7 +235,9 @@ async function shot(force=false) {
   const rev=ui.state?.rev;
   if(ui.shotBusy||ui.offline||document.hidden||!rev||(!force&&ui.lastShot===rev))return;
   ui.shotBusy=true;
+  const epoch=ui.epoch;
   $('shotreload').disabled=true;
+  $('shotreload').classList.add('loading');
   try {
     const blob=await request('/api/shot?t='+Date.now(),{binary:true});
     const url=URL.createObjectURL(blob);
@@ -197,7 +245,7 @@ async function shot(force=false) {
     const probe=new Image();
     probe.src=url;
     try {await probe.decode()} catch(e){URL.revokeObjectURL(url);throw e}
-    if(ui.state.rev!==rev){URL.revokeObjectURL(url);return}
+    if(ui.state.rev!==rev||epoch!==ui.epoch){URL.revokeObjectURL(url);return}
     currentShotURL=url;
     $('shot').src=url;
     if($('zoom').open) $('zimg').src=url;
@@ -227,6 +275,7 @@ async function poll() {
     if(s?.rev==null)throw new Error('设备状态无效');
   } catch(e) {
     if(++ui.failures>1||!ui.state) {
+      if(ui.saving.order)ui.saving.order.start=false;
       ui.offline=true;connection('err','离线');drawTimer();
     } else connection('','连接不稳');
     return;
@@ -235,7 +284,9 @@ async function poll() {
   const prev=ui.state;
   const reconnect=ui.offline;
   if(prev&&(s.up<prev.up||s.rev<prev.rev)) {
+    ui.epoch++;
     ui.lastShot=-1;ui.action=null;
+    if(ui.saving.order)ui.saving.order.start=false;
     if($('zoom').open)$('zoom').close();
     if(currentShotURL)URL.revokeObjectURL(currentShotURL);
     currentShotURL='';
@@ -264,8 +315,13 @@ function navigate(tab) {
 function route() {
   const name=location.hash.slice(1);
   const tab=['home','gallery','rotation','device'].includes(name)?name:'home';
+  if(tab!=='rotation'&&ui.saving.order)ui.saving.order.start=false;
+  if(tab!=='gallery'){
+    $('pane-gallery').classList.remove('dragging');
+    if(iBusy)castUpload=false;
+  }
   ui.tab=tab;
-  for(const d of all('dialog[open]'))d.close();
+  for(const d of all('dialog[open]'))if(!(d.id==='crop'&&iBusy))d.close();
   for(const v of all('.view')) v.hidden=v.id!=='pane-'+tab;
   for(const a of all('nav a')) {
     if(a.hash==='#'+tab)a.setAttribute('aria-current','page');
@@ -287,7 +343,9 @@ function render(s) {
   text('current',!s.rev&&s.busy?'正在准备首屏':s.page===7?(s.cur||'未能显示照片，请检查图库'):(PAGES[s.page]||'正在启动'));
   $('current').title=$('current').textContent;
   const pin=$('pinCurrent'),fixed=s.cur&&s.cur===s.fix;
-  show('pinCurrent',frame&&!!s.cur);
+  $('currentIcon').setAttribute('href','#'+(PAGE_ICONS[s.page]||'photo'));
+  show('currentActions',frame&&s.page===7&&!!s.cur);
+  show('pinCurrent',frame&&s.page===7&&!!s.cur);
   pin.querySelector('span').textContent=fixed?'取消固定':'固定此图';
   pressed(pin,fixed);
   show('upNext',!frame);
@@ -301,6 +359,7 @@ function render(s) {
   show('startInfo',frame);
   show('cityApply',!frame);show('cdApply',!frame);
   pressed($('mb-frame'),frame);pressed($('mb-info'),!frame);
+  $('modeIcon').setAttribute('href',frame?(s.fix?'#pin':'#shuffle'):'#stack');
   text('modehint',frame?(s.fix?'已固定照片':'随机播放'):'按顺序播放');
   $('modehint').title=frame&&s.fix?s.fix:'';
   text('rotationState',frame?'当前为电子相框':'正在轮播');
@@ -321,10 +380,20 @@ let order=[],mask=ALL_PAGES;
 function fieldStamp(group) {
   return JSON.stringify([fields[group].map(id=>$(id).value),group==='order'?order:null]);
 }
-async function saveGroup(group,url,matches) {
+function draftValues(s) {
+  return {city:s.city||'',pay:s.pay||15,cdn:s.cdn||'',cdd:s.cdd||'',turn:s.turn};
+}
+function draftChange(group) {
+  const s=ui.state,values=s&&draftValues(s);
+  ui.dirty[group]=!s||!!ui.saving[group]||s.save===-1||
+    fields[group].some(id=>String($(id).value)!==String(values[id]))||
+    (group==='order'&&(mask!==s.pm||order.join(',')!==s.seq));
+  updateDraftButtons();
+}
+async function saveGroup(group,url,matches,start=false) {
   if(ui.saving[group])return;
   const snapshot=fieldStamp(group);
-  const entry={snapshot,matches};
+  const entry={snapshot,matches,start};
   ui.dirty[group]=true;
   ui.saving[group]=entry;
   updateDraftButtons();
@@ -333,21 +402,39 @@ async function saveGroup(group,url,matches) {
   updateDraftButtons();
 }
 function updateDraftButtons() {
-  $('saveRotation').disabled=!ui.dirty.order||!!ui.saving.order;
-  show('resetRotation',ui.dirty.order&&!ui.saving.order);
-  for(const group of ['city','cd']) for(const end of ['Save','Apply'])
-    $(group+end).disabled=!!ui.saving[group]||(end==='Apply'&&inProgress());
+  const dirty=Object.values(ui.dirty).some(Boolean);
+  show('dirtySummary',dirty);
+  $('navRotation').classList.toggle('dirty',dirty);
+  $('navRotation').setAttribute('aria-label',dirty?'信息轮播，有未保存的更改':'信息轮播');
+  const locked=ui.offline||iBusy;
+  for(const group of Object.keys(fields)){
+    const saving=!!ui.saving[group],draft=group+'Draft';
+    text(draft,saving?'等待设备确认':'未保存');
+    show(draft,ui.dirty[group]);
+    $(draft).classList.toggle('saving',saving);
+    show(group==='order'?'resetRotation':group+'Reset',ui.dirty[group]&&!saving);
+    if(group!=='order'){
+      $(group+'Save').disabled=locked||saving||!ui.dirty[group];
+      $(group+'Apply').disabled=locked||saving||inProgress();
+    }
+  }
+  $('saveRotation').disabled=locked||!ui.dirty.order||!!ui.saving.order;
+  $('startInfo').disabled=locked||inProgress()||!!ui.saving.order;
+  text('startLabel',ui.dirty.order?'保存并开始':'开始轮播');
 }
 function syncForms(s) {
   if(s.pending)return;
-  const values={city:s.city||'',pay:s.pay||15,cdn:s.cdn||'',cdd:s.cdd||'',turn:s.turn};
+  const values=draftValues(s);
   for(const [group,ids] of Object.entries(fields)) {
     const saving=ui.saving[group];
     if(saving?.sent) {
       delete ui.saving[group];
-      if(saving.matches(s)&&s.save!==-1) {
-        if(fieldStamp(group)===saving.snapshot)ui.dirty[group]=false;
-        toast('设置已保存');
+      if(saving.matches(s)&&s.save!==-1&&!(group==='city'&&s.save===-2)) {
+        const unchanged=fieldStamp(group)===saving.snapshot;
+        if(unchanged)ui.dirty[group]=false;
+        if(saving.start&&unchanged&&s.save===1&&s.mode===1&&ui.tab==='rotation'&&!inProgress()&&!iBusy)
+          runScreen('/api/cast?mode=info','正在开始轮播');
+        else toast(unchanged?'设置已保存':'已保存上一份设置，当前修改还未保存');
       } else if(s.save>=0)toast('设备设置发生变化，已保留你的修改');
     }
     if(ui.dirty[group]||ui.saving[group])continue;
@@ -358,7 +445,6 @@ function syncForms(s) {
       picksDraw();
     }
   }
-  updateDraftButtons();
 }
 function picksDraw() {
   const ids=PAGES.map((_,i)=>i);
@@ -370,7 +456,9 @@ function picksDraw() {
   for(const id of order.concat(ids.filter(i=>!active.includes(i)))) {
     const pos=order.indexOf(id),name=PAGES[id];
     const row=element('div',pos<0?'pick off':'pick');
-    row.append(element('span','',pos<0?'–':pos+1),element('span','',name),element('span','push'));
+    const label=element('span','pick-name');
+    label.append(pageIcon(id),name);
+    row.append(element('span','',pos<0?'–':pos+1),label,element('span','push'));
     if(pos>=0)for(const dir of [-1,1]) {
       const b=arrow((dir<0?'上移':'下移')+name,dir<0?'up':'down',()=>pickMove(id,dir));
       b.disabled=pos+dir<0||pos+dir>=order.length;
@@ -386,8 +474,7 @@ function picksDraw() {
   }
 }
 function orderChanged(id,focus) {
-  ui.dirty.order=true;
-  picksDraw();updateDraftButtons();
+  picksDraw();draftChange('order');
   const target=$(focus);
   (target&&!target.disabled?target:$('pick'+id)).focus({preventScroll:true});
 }
@@ -402,11 +489,11 @@ function pickToggle(id) {
   mask^=1<<id;
   orderChanged(id,'pick'+id);
 }
-function saveRotation() {
+function saveRotation(start=false) {
   if(!valid('turn'))return;
   const pm=mask,seq=order.join(','),turn=Number($('turn').value);
   saveGroup('order','/api/pages?mask='+pm+'&seq='+seq+'&turn='+turn,
-    s=>s.pm===pm&&s.seq===seq&&s.turn===turn);
+    s=>s.pm===pm&&s.seq===seq&&s.turn===turn,start===true);
 }
 function setCity(apply) {
   const city=$('city').value.trim();
@@ -426,29 +513,34 @@ function updatePreset() {
 function openInterval() {
   if(!ui.state)return;
   const frame=!!ui.state.mode,field=$('iev');
+  // Keep a seconds-based interval set by another client exact when reopening.
+  const minutes=frame&&ui.state.ieve%60===0;
   if(!frame&&ui.dirty.order){navigate('rotation');toast('请在轮播设置中一起调整停留时间');return}
   $('interval').dataset.mode=String(ui.state.mode);
   text('intervalTitle',frame?'照片停留时间':'信息页停留时间');
-  text('ievUnit',frame?'分钟':'秒');
-  text('intervalHint',frame?'可设 1 至 1440 分钟。保存后重新计时，刷新照片另需约 40 秒。':'可设 30 至 3600 秒。停留时间从本页显示完成后开始计算。');
-  field.min=frame?1:30;field.max=frame?1440:3600;
-  field.value=frame?Math.max(1,Math.round(ui.state.ieve/60)):ui.state.turn;
+  $('interval').dataset.unit=minutes?'60':'1';
+  text('ievUnit',minutes?'分钟':'秒');
+  const hint=minutes?'可设 1 至 1440 分钟。':'可设 30 至 86400 秒。';
+  text('intervalHint',frame?hint+'保存后重新计时，刷新照片另需约 40 秒。':'可设 30 至 3600 秒。停留时间从本页显示完成后开始计算。');
+  field.min=minutes?1:30;field.max=minutes?1440:frame?86400:3600;
+  field.value=frame?ui.state.ieve/(minutes?60:1):ui.state.turn;
   $('presets').replaceChildren();
-  for(const v of frame?[1,5,10,30,60,1440]:[30,60,180,300,600,1800]) {
-    const b=button(duration(frame?v*60:v),'',()=>{field.value=v;updatePreset()});
+  for(const sec of frame?[60,300,600,1800,3600,86400]:[30,60,180,300,600,1800]) {
+    const v=sec/(minutes?60:1);
+    const b=button(duration(sec),'',()=>{field.value=v;updatePreset()});
     b.value=v;$('presets').append(b);
   }
   updatePreset();$('interval').showModal();
 }
 async function setIev() {
-  if(!valid('iev'))return;
+  if($('ievSave').disabled||!valid('iev'))return;
   const frame=!!ui.state.mode;
   if(Number($('interval').dataset.mode)!==ui.state.mode) {
     $('interval').close();toast('播放模式已变化，请重新设置');return;
   }
   $('ievSave').disabled=true;
   const url=frame?'/api/imgevery?sec=':'/api/turn?sec=';
-  const ok=await act(url+(Number($('iev').value)*(frame?60:1)),false);
+  const ok=await act(url+(Number($('iev').value)*Number($('interval').dataset.unit)),false);
   $('ievSave').disabled=false;
   if(ok){$('interval').close();toast('已提交停留时间')}
 }
@@ -456,7 +548,8 @@ async function setIev() {
 const COLORS=[['auto','自动'],['255,0,0','红色'],['0,255,0','绿色'],['0,0,255','蓝色'],['255,120,0','橙色'],['150,0,255','紫色'],['255,255,255','白色']];
 function buildControls() {
   for(const id of PAGES.keys()) {
-    const b=button(PAGES[id],'btn slow',()=>runScreen('/api/page?n='+(id+1),'正在显示'+PAGES[id]));
+    const b=button('','btn slow',()=>runScreen('/api/page?n='+(id+1),'正在显示'+PAGES[id]));
+    b.append(pageIcon(id),PAGES[id]);
     b.dataset.n=id;
     $('pgs').append(b);
   }
@@ -489,6 +582,8 @@ function renderDevice(s) {
 let fsTicket=0;
 async function fsLoad(attempt=0) {
   const ticket=++fsTicket;
+  $('fsReload').classList.add('loading');
+  $('fsReload').disabled=$('reloadDevice').disabled=true;
   text('flab','正在读取存储用量…');
   try {
     const disk=await request('/api/fs');
@@ -509,6 +604,12 @@ async function fsLoad(attempt=0) {
       table.append(tr);
     }
   }catch(e){if(ticket===fsTicket)text('flab',e.message)}
+  finally {
+    if(ticket===fsTicket){
+      $('fsReload').classList.remove('loading');
+      $('fsReload').disabled=$('reloadDevice').disabled=false;
+    }
+  }
 }
 async function scan() {
   const nets=$('nets');

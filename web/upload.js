@@ -14,7 +14,7 @@ function refLoad() {
     if(!o?.ref||o.ref.length<2)return;
     REF=o.ref;if(o.shadow)SHDW=o.shadow;MODE=o.mode!=null?+o.mode:(o.pm?1:0);
     ROW_LUT=buildRowLut(o);
-    for(const it of IMGS)if(it.g&&!it.pv)it.pv=iPrev(it);
+    for(const it of IMGS)if(it.g)it.pv=iPrev(it);
     if(cropItem)previewCrop();
     renderQueue();
   }).catch(()=>{});
@@ -107,7 +107,6 @@ function tuneGray({g,left,right,top,bottom},tone) {
   return new Uint8Array(sharp.buffer);
 }
 function iPrev(cv) {
-  if(!REF)return '';
   const c=document.createElement('canvas');c.width=800;c.height=480;
   const x=c.getContext('2d'),im=x.createImageData(800,480),d=im.data;
   applyGray(cv.g,d);
@@ -151,7 +150,7 @@ function renderQueue() {
     const info=element('div'),title=element('div','ell',pad2(i+1)+'. '+it.name);
     title.title=it.name;
     const ready=Object.values(it.tone).some(Boolean)?'已调节 · 376 KB':'待上传 · 376 KB';
-    const label=it.ok?'已上传':it.error||(!it.g?'正在解码…':it.pv?ready:'等待灰阶参数');
+    const label=it.ok?'已上传':it.error||(!it.g?'正在解码…':REF?ready:'等待灰阶参数');
     info.append(title,element('div',it.error?'hint error':'hint',label));
     const tools=element('div','row');
     const edit=button('编辑','link em',()=>iEdit(i)),remove=button('移除','link',()=>iDrop(i));
@@ -161,16 +160,32 @@ function renderQueue() {
   });
   if(!IMGS.length)box.append(element('p','hint','还没有选照片'));
   text('icnt',IMGS.length+' 张');
-  $('uploadAll').disabled=!IMGS.length||iBusy||IMGS.some(it=>!it.g||it.editing);
+  updateUploadEntry();
+  updateUploadControls();
   $('clearQueue').disabled=!IMGS.length||iBusy;
   $('hideUpload').disabled=$('choose').disabled=iBusy;
   show('clearQueue',!iBusy);show('stopUpload',iBusy);
-  text('uploadAll',iBusy?'正在上传…':IMGS.some(it=>it.error)?'重试上传':'开始上传');
+  text('uploadAll',iBusy?'正在上传…':IMGS.some(it=>it.error)?'重试上传':IMGS.length===1?'仅上传':'开始上传');
+}
+function updateUploadControls() {
+  const locked=!IMGS.length||iBusy||ui.offline||IMGS.some(it=>!it.g||it.editing);
+  $('uploadAll').disabled=locked;
+  show('uploadAndShow',IMGS.length===1&&!iBusy);
+  $('uploadAndShow').disabled=locked||inProgress();
+}
+function updateUploadEntry() {
+  const expanded=!$('uploadBox').hidden;
+  $('uploadBox').classList.toggle('has-files',!!IMGS.length);
+  text('uploadLabel',expanded?'添加照片':'上传照片');
+  show('resumeQueue',IMGS.length&&!expanded);
+  text('queueSummary','还有 '+IMGS.length+' 张待上传');
+  $('navGallery').classList.toggle('dirty',!!IMGS.length);
+  $('navGallery').setAttribute('aria-label',IMGS.length?'图库，'+IMGS.length+' 张待上传':'图库');
 }
 function iDrop(i) {
   if(iBusy||i<0||i>=IMGS.length)return;
   freeItem(IMGS[i]);IMGS.splice(i,1);renderQueue();
-  if(!IMGS.length)text('ilab','选择照片后可逐张编辑，再上传。');
+  if(!IMGS.length){show('uploadMeter',false);text('ilab','选择照片后可逐张编辑，再上传。')}
 }
 function iClear() {
   if(iBusy)return;
@@ -191,7 +206,7 @@ async function decodeFile(file) {
   } finally {URL.revokeObjectURL(url)}
 }
 function addFiles(files,anchor) {
-  if(iBusy)return;
+  if(iBusy||cropItem)return;
   const list=Array.from(files||[]);
   if(!list.length)return;
   show('uploadMeter',false);
@@ -376,7 +391,7 @@ function freeName(stem,taken) {
     index++;
   }
 }
-let stopRequested=false;
+let stopRequested=false,castUpload=false;
 async function putItem(it,index,taken,stem=pad2(index+1)+'_'+slug(it.name)) {
   const body=new Blob([iBmp(it.g)],{type:'application/octet-stream'});
   let conflicts=0,retries=0;
@@ -404,10 +419,12 @@ async function putItem(it,index,taken,stem=pad2(index+1)+'_'+slug(it.name)) {
     }
   }
 }
-async function uploadAll() {
+async function uploadAll(display=false) {
   if(iBusy||!IMGS.length||IMGS.some(it=>!it.g||it.editing))return;
   if(!REF){toast('正在读取灰阶参数，请稍后重试');refLoad();return}
   if(ui.offline){toast('设备未连接');return}
+  if(display&&(IMGS.length!==1||!canStart()))return;
+  castUpload=display;
   iBusy=true;stopRequested=false;renderQueue();drawTimer();
   $('stopUpload').disabled=false;
   const total=IMGS.length,taken=new Set(library.items.map(it=>it.n.toLowerCase()));
@@ -422,20 +439,32 @@ async function uploadAll() {
     }
   } finally {
     const ok=IMGS.filter(it=>it.ok);
+    const chosen=castUpload&&!stopRequested&&ok.length===1?ok[0].target:'';
+    castUpload=false;
     IMGS=IMGS.filter(it=>!it.ok);
     iBusy=false;
     const message='已上传 '+ok.length+' / '+total+' 张'+(IMGS.length?'，剩余 '+IMGS.length+' 张保留在队列中':'');
     text('ilab',message);toast(message);
     renderQueue();drawTimer();
     if(ok.length){
-      library.recent=new Set(ok.map(it=>it.target));
+      for(const it of ok)library.recent.add(it.target);
       show('recent',true);
     }
     if(!IMGS.length&&ok.length) {
-      show('uploadBox',false);
+      show('uploadBox',false);updateUploadEntry();
       $('search').value='';library.filter='recent';
       for(const b of all('[data-filter]'))pressed(b,b.dataset.filter==='recent');
       if(ui.tab==='gallery')window.scrollTo(0,0);
+    }
+    if(chosen&&ui.tab==='gallery'){
+      // Only issue the display command after a confirmed write. Use the
+      // actual SD name, including the suffix assigned on a conflict.
+      if(await runScreen('/api/page?n=8&img='+encode(chosen),'正在显示新照片')){
+        resetGallery();
+        poll();
+        return;
+      }
+      toast('照片已上传，暂未上屏，可在图库重新选择');
     }
     if(activeGallery())imgLs(0,true);
     else resetGallery();
@@ -445,19 +474,27 @@ async function uploadAll() {
 function openUpload() {
   if(ui.tab!=='gallery')navigate('gallery');
   show('uploadBox',true);
+  updateUploadEntry();
   if(!REF)refLoad();
   window.scrollTo(0,0);
 }
 function bindUpload() {
-  for(const b of all('[data-upload]'))b.addEventListener('click',openUpload);
+  for(const b of all('[data-upload]'))b.addEventListener('click',()=>{
+    if(iBusy){toast('请等待上传完成');return}
+    const adding=ui.tab==='gallery'&&!$('uploadBox').hidden;
+    openUpload();
+    if(adding||!IMGS.length)$('ifile').click();
+  });
+  click('resumeQueue',openUpload);
   on('choose','click',()=>$('ifile').click());
   on('ifile','change',e=>{
     if(iBusy){toast('请等待上传完成');e.target.value='';return}
     addFiles(e.target.files,Number($('ianch').value));
     e.target.value='';
   });
-  on('hideUpload','click',()=>show('uploadBox',false));
-  click('uploadAll',uploadAll);
+  on('hideUpload','click',()=>{if(!iBusy){show('uploadBox',false);updateUploadEntry()}});
+  click('uploadAll',()=>uploadAll());
+  click('uploadAndShow',()=>uploadAll(true));
   click('stopUpload',()=>{
     stopRequested=true;$('stopUpload').disabled=true;
     text('ilab','当前照片处理完后停止');
@@ -478,13 +515,28 @@ function bindUpload() {
   click('cropOK',cok);
   click('cropCopy',()=>saveStoredPhoto(true));
   on('crop','cancel',e=>{if(iBusy)e.preventDefault()});
-  const box=$('uploadBox');
-  box.addEventListener('dragover',e=>{e.preventDefault();$('choose').classList.add('over')});
-  box.addEventListener('dragleave',()=>$('choose').classList.remove('over'));
-  box.addEventListener('drop',e=>{
-    e.preventDefault();$('choose').classList.remove('over');
+  const gallery=$('pane-gallery');
+  const receive=files=>{
     if(iBusy){toast('请等待上传完成');return}
-    addFiles(e.dataTransfer?.files,Number($('ianch').value));
+    const images=Array.from(files||[]).filter(f=>f.type.startsWith('image/')||/\.(jpe?g|webp|png|gif|bmp|avif)$/i.test(f.name));
+    if(!images.length){toast('请添加图片文件');return}
+    openUpload();addFiles(images,Number($('ianch').value));
+  };
+  gallery.addEventListener('dragover',e=>{
+    if(!e.dataTransfer?.types.includes('Files'))return;
+    e.preventDefault();
+    if(!iBusy)gallery.classList.add('dragging');
+  });
+  gallery.addEventListener('dragleave',e=>{
+    if(!gallery.contains(e.relatedTarget))gallery.classList.remove('dragging');
+  });
+  gallery.addEventListener('drop',e=>{
+    e.preventDefault();gallery.classList.remove('dragging');
+    receive(e.dataTransfer?.files);
+  });
+  document.addEventListener('paste',e=>{
+    if(ui.tab!=='gallery'||all('dialog[open]').length||!e.clipboardData?.files?.length)return;
+    e.preventDefault();receive(e.clipboardData.files);
   });
   const cv=$('cvc');
   // Capture each touch separately so lifting one finger resumes panning
@@ -535,7 +587,7 @@ function bindUpload() {
     if(cropFrame)cancelAnimationFrame(cropFrame);
     cropFrame=0;cropBase=null;cropTone=null;
     if(cropItem)freeItem(cropItem);
-    cropItem=null;touches.clear();
+    cropItem=null;touches.clear();thumbStep();
   });
   renderQueue();
 }

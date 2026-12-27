@@ -150,7 +150,7 @@ while((m=tagRe.exec(markup))){
   if(!selfClose&&!voidTags.has(tag.toLowerCase()))stack.push(node);
 }
 const document={
-  hidden:false,body,activeElement:null,
+  hidden:false,body,documentElement:new Node('html'),activeElement:null,
   getElementById:id=>ids.get(id)||body.querySelector('#'+id),
   querySelector:sel=>sel.startsWith('#')?ids.get(sel.slice(1))||null:body.querySelector(sel),
   querySelectorAll:sel=>{
@@ -248,7 +248,9 @@ async function fetch(url,opts){
   }
   return new Response('OK');
 }
+const storage=new Map();
 const ctx=vm.createContext({
+  localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
   document,fetch,Response,Blob,URLSearchParams,TextEncoder,AbortController,console,
   setTimeout:fakeTimeout,clearTimeout:fakeClear,setInterval:()=>1,clearInterval(){},
   Image:FakeImage,URL:{createObjectURL:()=>'blob:x',revokeObjectURL(){}},queueMicrotask,
@@ -275,6 +277,30 @@ assert.equal(shotCount(),steady,'rev 未变时不应重复取图');
 state.rev++;await ctx.poll();await flush();await flush();
 assert.equal(shotCount(),steady+1,'再次变化后应再取一次');
 console.log('PASS: 启动、状态渲染、预览去重（'+shotCount()+' 次抓屏）');
+
+const beforeTheme=requests.length;
+for(const dark of [true,false]){
+  el('theme').click();
+  assert.equal(document.documentElement.classList.contains('dark'),dark);
+  assert.equal(el('theme').getAttribute('aria-pressed'),String(dark));
+  assert.equal(storage.get('ink-theme'),dark?'dark':'light');
+}
+assert.equal(requests.length,beforeTheme,'切换主题不访问板子');
+state.ieve=91;await ctx.poll();ctx.openInterval();
+assert.equal(+el('iev').value,91,'非整分钟的相框时长不能悄悄取整');
+assert.equal(el('ievUnit').textContent,'秒');
+await ctx.setIev();assert.equal(requests.at(-1).url,'/api/imgevery?sec=91');
+state.ieve=300;await ctx.poll();
+for(const [id,group,value] of [['city','city','杭州'],['pay','cd',23]]){
+  el(id).value=value;el(id).dispatch('input');
+  assert(!el(group+'Draft').hidden&&!el(group+'Reset').hidden);
+  assert(el('navRotation').classList.contains('dirty'));
+  el(group+'Reset').click();
+  assert.equal(el(id).value,state[id]);
+  assert(el(group+'Draft').hidden&&el(group+'Reset').hidden);
+  assert(!el('navRotation').classList.contains('dirty'));
+}
+console.log('PASS: 本地主题切换、非整分时长、分组草稿提示和独立撤销');
 
 // ---- 表单草稿与提交 ----
 document.activeElement=el('cdn');el('cdn').value='新计划';
@@ -382,6 +408,11 @@ const lastRetry=()=>[...timers].reverse().find(t=>t.ms===3000&&!t.cancelled);
 const retry=lastRetry();
 assert(retry);retry.fn();await flush();await flush();
 assert.match(el('ist').textContent,/83 张照片/);
+failNext=true;await ctx.imgLs();
+assert.match(el('ist').textContent,/设备正忙.*自动重试/);
+assert.equal(el('iwall').children.length,83);
+lastRetry().fn();await flush();await flush();
+assert.match(el('ist').textContent,/83 张照片/);
 assert.equal(el('iwall').children.length,83);
 galleryBusy=true;
 await ctx.imgLs();
@@ -403,7 +434,14 @@ assert.equal(el('search').value,'');assert.equal(el('iwall').childElementCount,8
 ctx.setFilter('fix');assert.equal(el('iwall').childElementCount,1);
 ctx.setFilter('cur');assert.equal(el('iwall').childElementCount,1);
 ctx.setFilter('all');
-console.log('PASS: 搜索、当前和固定筛选、卡忙 202、延迟重试、取消旧请求及重试上限');
+const cachedImage=el('iwall').children[1].querySelector('img');
+el('search').value='风景';ctx.displayGallery();
+assert(!el('clearFilter').hidden);
+el('clearFilter').click();
+assert.equal(el('search').value,'');
+assert.equal(el('iwall').children[1].querySelector('img'),cachedImage,'筛选复用缩略图');
+assert(el('clearFilter').hidden);
+console.log('PASS: 搜索、当前和固定筛选、卡忙 202 / 503、延迟重试、取消旧请求及重试上限');
 
 const firstTile=el('iwall').firstChild;
 for(galleryFault of ['busy','duplicate','changed','truncated','loop','size','version']){
@@ -437,6 +475,20 @@ await ctx.poll();await flush();await flush();
 assert.equal(shotCount(),beforeBoot+1);
 assert.equal(el('shot').hidden,false);
 assert.equal(el('quickCount').textContent,'83');
+assert.equal(el('quickIndex').textContent,'1 / 14');
+ctx.ivOpen(items[5].n);ctx.ivStep(1);
+assert.equal(el('ivn').textContent,items[6].n,'大图翻页能跨快捷分组');
+assert.equal(el('ivIndex').textContent,'7 / 83');
+assert.equal(el('quickIndex').textContent,'2 / 14');
+el('photoView').dispatch('touchstart',{touches:[{clientX:80,clientY:50}]});
+el('photoView').dispatch('touchend',{touches:[],changedTouches:[{clientX:180,clientY:55}]});
+assert.equal(el('ivn').textContent,items[5].n,'向右滑动返回上一张');
+el('photoView').dispatch('touchstart',{touches:[{clientX:80,clientY:50}]});
+el('photoView').dispatch('touchend',{touches:[],changedTouches:[{clientX:135,clientY:150}]});
+assert.equal(el('ivn').textContent,items[5].n,'上下滚动不翻图');
+failNext=true;await ctx.ivPush();
+assert(el('imgv').open,'上屏失败时保留正在看的照片');
+el('imgv').close();
 console.log('PASS: 跨页中断、变更、重复与大小不一致时保留列表，重启后等待真实画面');
 
 // ---- 离线、重复操作和删除确认，仅发给本文件内的假设备 ----
@@ -571,6 +623,16 @@ ctx.openUpload();
 ctx.addFiles([{name:'first.jpg'},{name:'second.jpg'}],0.5);
 await vm.runInContext('decodeQueue',ctx);
 const [first,second]=vm.runInContext('IMGS',ctx);
+assert(el('uploadAndShow').hidden,'多选时不提供单张上屏');
+el('hideUpload').click();
+assert(!el('resumeQueue').hidden&&el('queueSummary').textContent.includes('2 张'));
+el('resumeQueue').click();
+assert(!el('uploadBox').hidden&&el('resumeQueue').hidden);
+assert.equal(el('uploadLabel').textContent,'添加照片');
+let pickerOpens=0;
+el('ifile').addEventListener('click',()=>pickerOpens++);
+document.querySelectorAll('[data-upload]').at(-1).click();
+assert.equal(pickerOpens,1,'队列展开后应允许直接继续选图');
 const baseGray=120; // (200*30 + 100*59 + 10*11) / 100 向下取整
 assert(first.g.every(v=>v===baseGray)&&second.g.every(v=>v===baseGray));
 await ctx.iEdit(0);paint();
@@ -664,6 +726,46 @@ el('crop').close();
 Node.prototype.getContext=canvasContext;
 console.log('PASS: 卡上原图读取、过期响应、覆盖确认、版本冲突、另存副本、队列隔离');
 }
+// 无须硬件，验证只在明确选择、成功写入且未离开时才上屏。
+const casts=()=>requests.filter(r=>r.url.startsWith('/api/page?n=8&img='));
+ctx.iDrop(1);assert(!el('uploadAndShow').hidden&&!el('uploadAndShow').disabled);
+const nCasts=casts().length;
+conflict=true;
+await ctx.uploadAll(true);await flush();
+assert.equal(casts().length,nCasts+1);
+assert.equal(casts().at(-1).url,'/api/page?n=8&img=01_first_2.bmp');
+state.rev++;await ctx.poll();await flush();
+ctx.location.hash='#gallery';ctx.route();await flush();
+ctx.openUpload();
+ctx.addFiles([{name:'plain.jpg'}],0.5);
+await vm.runInContext('decodeQueue',ctx);
+await ctx.uploadAll();await flush();
+assert.equal(casts().length,nCasts+1,'普通上传不应改变画面');
+assert.equal(el('uploadLabel').textContent,'上传照片');
+console.log('PASS: 找回上传队列、仅单张可上屏、冲突改名后按实际文件名点播');
+
+// 轮播的组合命令必须等板端状态确认，失败、撤销或离开页面均不切换。
+ctx.location.hash='#rotation';ctx.route();await flush();
+const starts=()=>requests.filter(r=>r.url==='/api/cast?mode=info').length;
+const begin=async t=>{
+  el('turn').value=String(t);el('turn').dispatch('input');
+  assert.equal(el('startLabel').textContent,'保存并开始');
+  const changing=ctx.setMode(0);
+  assert(el('ask').open);el('askOK').click();
+  await changing;await flush();assert.equal(starts(),0);
+};
+await begin(210);state.save=-1;await ctx.poll();assert.equal(starts(),0);
+assert(!el('orderDraft').hidden);
+state.save=1;await begin(220);ctx.location.hash='#device';ctx.route();await ctx.poll();
+assert.equal(starts(),0);ctx.location.hash='#rotation';ctx.route();await flush();
+await begin(225);
+failNext=true;await ctx.poll();failNext=true;await ctx.poll();
+await ctx.poll();await flush();
+assert.equal(starts(),0,'断线恢复后不应自动切换模式');
+await begin(230);state.pending=true;await ctx.poll();assert.equal(starts(),0);
+state.pending=false;await ctx.poll();await flush();
+assert.equal(starts(),1);await ctx.poll();assert.equal(starts(),1);
+console.log('PASS: 开始轮播须等保存确认，写卡失败、离页、断线、待处理状态均不抢先切换');
 console.log('ALL PASS: 控制台交互测试');
 
 

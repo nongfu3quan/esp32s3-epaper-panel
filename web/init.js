@@ -1,5 +1,13 @@
 'use strict';
 // 事件绑定与启动。页面本身没有内联 onclick，所有交互都在这里接。
+function resetFields(group) {
+  if(!ui.state||ui.saving[group])return;
+  const values=draftValues(ui.state);
+  for(const id of fields[group])$(id).value=values[id];
+  ui.dirty[group]=false;
+  updateDraftButtons();
+  toast('已撤销'+(group==='city'?'位置':'倒计时')+'改动');
+}
 function resetOrder() {
   const s=ui.state;
   if(!s)return;
@@ -37,6 +45,11 @@ function bindAll() {
   on('shotwrap','click',expand);
   click('expand',expand);
   click('pinCurrent',()=>fixPhoto(ui.state?.cur));
+  click('editCurrent',()=>{
+    if(!ui.state?.cur||$('editCurrent').disabled)return;
+    ivOpen(ui.state.cur);
+    editStoredPhoto();
+  });
   click('mb-frame',()=>setMode(1));
   click('mb-info',()=>setMode(0));
   click('nextPhoto',()=>runScreen('/api/cast?mode=frame&next=1','正在换一张照片'));
@@ -51,9 +64,20 @@ function bindAll() {
   on('reloadGallery','click',()=>imgLs(0,true));
   click('unpin',()=>fixPhoto(library.fix));
   click('emptyAction',emptyAction);
+  click('clearFilter',()=>{$('search').value='';setFilter('all')});
   for(const b of all('[data-filter]'))b.addEventListener('click',()=>setFilter(b.dataset.filter));
   let searchTimer;
   on('search','input',()=>{clearTimeout(searchTimer);searchTimer=setTimeout(displayGallery,120)});
+  let swipe;
+  on('photoView','touchstart',e=>{swipe=e.touches.length===1?e.touches[0]:null},{passive:true});
+  on('photoView','touchcancel',()=>{swipe=null});
+  on('photoView','touchend',e=>{
+    const end=e.changedTouches[0];
+    if(!swipe||!end||e.touches.length)return;
+    const dx=end.clientX-swipe.clientX,dy=end.clientY-swipe.clientY;
+    swipe=null;
+    if(Math.abs(dx)>48&&Math.abs(dx)>1.5*Math.abs(dy))ivStep(dx<0?1:-1);
+  });
   on('ivprev','click',()=>ivStep(-1));
   on('ivnext','click',()=>ivStep(1));
   click('ivdel',deletePhoto);
@@ -71,13 +95,12 @@ function bindAll() {
   });
   // 信息轮播
   for(const [group,ids] of Object.entries(fields))for(const id of ids){
-    on(id,'input',()=>{
-      ui.dirty[group]=true;
-      updateDraftButtons();
-    });
+    on(id,'input',()=>draftChange(group));
   }
   click('startInfo',()=>setMode(0));
-  click('saveRotation',saveRotation);
+  click('saveRotation',()=>saveRotation());
+  click('cityReset',()=>resetFields('city'));
+  click('cdReset',()=>resetFields('cd'));
   click('resetRotation',resetOrder);
   click('citySave',()=>setCity(false));
   click('cityApply',()=>setCity(true));
@@ -121,7 +144,10 @@ function bindAll() {
   });
 }
 function boot() {
+  initTheme();
   buildControls();
+  for(const el of all('.slow'))el.disabled=true;
+  updateDraftButtons();
   bindAll();
   route();
   refLoad();
