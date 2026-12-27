@@ -2,7 +2,7 @@
 // 按需分页读取，渲染固定 MONO + 无 hinting，字形走 LRU 缓存，绝不全量载入。
 
 #include <Arduino.h>
-#include <SD.h>
+#include "sdread75.h"
 #include <esp_heap_caps.h>
 
 #include <ft2build.h>
@@ -58,8 +58,7 @@ struct FontPages {
   uint8_t scratch[PC_SIZE];  // 读完才覆盖旧槽，失败不会留下带旧键的半块新数据
 };
 static FontPages* pages = nullptr;
-static File     gFile[2];
-static bool     gFileOpen[2] = {false, false};
+static SdReadFile gFile[2];
 static bool   (*gSdReboot)() = nullptr;
 static void   (*gReadProgress)() = nullptr;
 static const char* gFontPath[2] = {nullptr, nullptr};
@@ -75,10 +74,7 @@ static uint32_t gFailedAt = 0;
 // SD.end() 前收掉两个长期开着的文件，下一次缺页才重新开。
 void ftCloseSd()
 {
-  for (int id = 0; id < 2; ++id) {
-    if (gFileOpen[id]) gFile[id].close();
-    gFileOpen[id] = false;
-  }
+  for (auto& f : gFile) f.close();
   if (pages) pages->index.clear();
   gRetryPending = false;
 }
@@ -97,34 +93,23 @@ static bool loadBlock(int fileId, uint32_t idx, PBlock** out)
   if (!guard.held || !gFontPath[fileId]) return false;
   uint32_t off = idx * PC_SIZE;
   for (int attempt = 0; attempt < 8; attempt++) {
-    File& f = gFile[fileId];
-    if (!gFileOpen[fileId]) {
-      f = SD.open(gFontPath[fileId], FILE_READ);
-      gFileOpen[fileId] = (bool)f;
-    }
-    if (gFileOpen[fileId] && f.seek(off)) {
-      size_t size = f.size();
-      if (size && off >= size) return false;
-      const size_t available = size ? size - off : 0;
-      const size_t want = available < PC_SIZE ? available : PC_SIZE;
-      size_t total = 0;
-      while (total < want) {
-        size_t got = f.read(pages->scratch + total, want - total);
-        if (!got || got > want - total) break;
-        total += got;
-      }
-      if (want && total == want) {
+    SdReadFile& f = gFile[fileId];
+    if (f || f.open(gFontPath[fileId])) {
+      if (off >= f.size()) return false;
+      const uint64_t available = f.size() - off;
+      const uint32_t want = available < PC_SIZE ? (uint32_t)available : PC_SIZE;
+      if (f.seek(off) && f.read(pages->scratch, want)) {
         ++gFtSdReads;
         if (gReadProgress) gReadProgress();
         PBlock& b = pages->blocks[pages->index.insertMiss(tag)];
-        memcpy(b.data, pages->scratch, total);
-        b.len = (uint32_t)total;
+        memcpy(b.data, pages->scratch, want);
+        b.len = want;
         *out = &b;
         return true;
       }
     }
     // FAT 读失败后原文件句柄可能持续报错。只重开出错的字体，保留已缓存字形。
-    if (gFileOpen[fileId]) { f.close(); gFileOpen[fileId] = false; }
+    f.close();
     if (attempt == 3 && gSdReboot) gSdReboot();
     delay(12);
   }
@@ -191,11 +176,9 @@ static bool openFace(int id, const char* const* names, int n)
 {
   for (int pass = 0; pass < 2; pass++) {
     for (int k = 0; k < n; k++) {
-      gFile[id] = SD.open(names[k], FILE_READ);
-      if (!gFile[id]) continue;
-      uint32_t sz = gFile[id].size();
-      if (sz < 10000) { gFile[id].close(); continue; }
-      gFileOpen[id] = true;
+      if (!gFile[id].open(names[k])) continue;
+      const uint64_t sz = gFile[id].size();
+      if (sz < 10000 || sz > UINT32_MAX) { gFile[id].close(); continue; }
       gFontPath[id] = names[k];
 
       memset(&gStream[id], 0, sizeof(gStream[id]));
@@ -220,7 +203,6 @@ static bool openFace(int id, const char* const* names, int n)
       Serial.printf("ft: open %s err=%d%s\n", names[k], (int)err,
                     pass ? "" : " -> sd remount + retry");
       gFile[id].close();
-      gFileOpen[id] = false;
       gFace[id] = nullptr;
       if (pages) pages->index.clear();
     }

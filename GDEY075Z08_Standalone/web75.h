@@ -328,6 +328,7 @@ static String upSafeName(const String& raw)
 }
 
 static void thCacheDrop(const String& nm);
+static uint8_t* allocPhotoBuffer(size_t n);
 
 // 编辑读取卡上的完整 BMP。缩略图已经降采样并套过屏幕校准，不可作为编辑源。
 using PhotoBuffer = std::unique_ptr<uint8_t, decltype(&heap_caps_free)>;
@@ -340,17 +341,16 @@ static int readStoredBmp(const String& path, PhotoBuffer& bytes, size_t& size)
   if (!exists) return 404;
   if (length < 54 || length > UP_CAP) return 422;
   size = (size_t)length;
-  bytes.reset((uint8_t*)heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  bytes.reset(allocPhotoBuffer(size));
   if (!bytes) return 507;
-  File f;
+  SdReadFile f;
   const uint32_t start = millis();
   auto read = [&](uint32_t off, uint8_t* dst, uint32_t n, unsigned retry) {
     if (retry) { f.close(); delay(12); }
-    if (!f) f = SD.open(path, FILE_READ);
-    return f && (f.position() == off || f.seek(off)) && f.read(dst, n) == n;
+    return (f || f.open(path.c_str())) && f.seek(off) && f.read(dst, n);
   };
   auto expired = [&]() { return uint32_t(millis() - start) >= 10000U; };
-  if (!bmpReadSpan(0, bytes.get(), size, read, expired)) return 503;
+  if (!bmpReadSpan(0, bytes.get(), size, read, expired, sdBlockBytes(sdKHz))) return 503;
   return bmpParse(bytes.get(), size, IMG_W, IMG_H).ok ? 200 : 422;
 }
 
@@ -431,7 +431,7 @@ static void handlePutData()
     if (!imgIsBmp(gUpName)) return;
     if (gUpWant > UP_CAP) { gUpStatus = 413; return; }
     if (gUpWant < (size_t)IMG_W * IMG_H + 54) return;
-    gUpBuf = (uint8_t*)heap_caps_malloc(gUpWant, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    gUpBuf = allocPhotoBuffer(gUpWant);
     if (!gUpBuf) gUpStatus = 507;
   } else if (r.status == RAW_WRITE) {
     if (!gUpBuf) return;
@@ -565,12 +565,26 @@ static void handleImgEvery()
 #define TH_W 160
 #define TH_H 96
 
-// ---- 缩略图内存缓存：一张 16438 B，PSRAM 里最多留 64 张。
-// 翻一次图墙就不再碰 SD，第二遍起基本是“瞬间出图”；同名覆盖 / 删除会主动作废。
-#define THC_N 64
+// 按需增加缓存，最多 96 张。预留同时打开两张 24 位原图的空间给编辑和替换。
+static constexpr int THC_N = 96;
+static int gThCapacity = 0;
 static uint8_t* gThCache[THC_N];
 static String   gThCacheName[THC_N];
 static uint8_t  gThCacheSlot = 0;
+
+// PSRAM 有碎片时总空闲量未必能拼出连续大块。原图优先，按需释放尾部缩略图。
+static uint8_t* allocPhotoBuffer(size_t n)
+{
+  for (;;) {
+    uint8_t* p = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p || !gThCapacity) return p;
+    const int last = --gThCapacity;
+    heap_caps_free(gThCache[last]);
+    gThCache[last] = nullptr;
+    gThCacheName[last] = "";
+    if (gThCacheSlot >= gThCapacity) gThCacheSlot = 0;
+  }
+}
 
 static int thCacheFind(const String& nm)
 {
@@ -578,8 +592,8 @@ static int thCacheFind(const String& nm)
     for (auto& name : gThCacheName) name = "";
     gThCacheSlot = 0;
   }
-  for (int i = 0; i < THC_N; i++)
-    if (gThCache[i] && gThCacheName[i].equalsIgnoreCase(nm)) return i;
+  for (int i = 0; i < gThCapacity; i++)
+    if (gThCacheName[i].equalsIgnoreCase(nm)) return i;
   return -1;
 }
 
@@ -591,11 +605,20 @@ static void thCacheDrop(const String& nm)
 
 static void thCachePut(const String& nm, const uint8_t* b, uint32_t n)
 {
-  int slot = -1;
-  for (int i = 0; i < THC_N; i++) if (!gThCacheName[i].length()) { slot = i; break; }
-  if (slot < 0) { slot = gThCacheSlot; gThCacheSlot = (gThCacheSlot + 1) % THC_N; }
-  if (!gThCache[slot]) gThCache[slot] = (uint8_t*)heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
-  if (!gThCache[slot]) return;                   // PSRAM 不够就退回逐张生成，不影响出图
+  int slot = 0;
+  while (slot < gThCapacity && gThCacheName[slot].length()) ++slot;
+  if (slot == gThCapacity) {
+    constexpr uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    if (slot < THC_N && heap_caps_get_free_size(caps) >= 2 * UP_CAP + 256 * 1024 + n) {
+      gThCache[slot] = (uint8_t*)heap_caps_malloc(n, caps);
+      if (gThCache[slot]) ++gThCapacity;
+    }
+    if (slot == gThCapacity) {
+      if (!gThCapacity) return;
+      slot = gThCacheSlot;
+      gThCacheSlot = (slot + 1) % gThCapacity;
+    }
+  }
   memcpy(gThCache[slot], b, n);
   gThCacheName[slot] = nm;
 }

@@ -39,7 +39,7 @@ static inline BmpInfo bmpParse(const uint8_t* h, size_t fileSize, int width, int
     if (b.off - b.palette < b.colors * 4U) return b;
   }
   uint64_t stride = (uint64_t(width) * (b.bpp / 8) + 3) & ~uint64_t(3);
-  if (stride > UINT32_MAX || stride * height > fileSize - b.off) return b;
+  if (stride * height > UINT32_MAX - b.off || stride * height > fileSize - b.off) return b;
   b.rowB = (uint32_t)stride;
   if (exact && (declared != fileSize || stride * height != fileSize - b.off)) return b;
   b.ok = true;
@@ -82,10 +82,12 @@ static void bmpHeader(uint8_t* b, uint32_t w, uint32_t h, uint32_t pixBytes)
 // 分段检查读卡预算，失败只重读当前段。限时在两次底层 I/O 之间生效。
 // 每段先按当前位置取，出错后由调用者重新打开文件并定位到段首。
 template<class Reader, class Expired>
-static bool bmpReadSpan(uint32_t off, uint8_t* buf, uint32_t n, Reader read, Expired expired)
+static bool bmpReadSpan(uint32_t off, uint8_t* buf, uint32_t n, Reader read, Expired expired,
+                        uint32_t block = 32768)
 {
+  if (!block || n > UINT32_MAX - off) return false;
   while (n) {
-    const uint32_t part = n > 4096 ? 4096 : n;
+    const uint32_t part = n > block ? block : n;
     for (unsigned t = 0; ; ++t) {
       if (expired()) return false;
       if (read(off, buf, part, t)) break;
@@ -108,32 +110,55 @@ static bool bmpDecode(const BmpInfo& b, ReadAt readAt, uint8_t* buf, size_t capa
   const int height = b.h < 0 ? -b.h : b.h;
   if (b.w % step || height % step) return false;
   uint8_t pal[256];
+  bool identity = true;
   if (b.bpp == 8) {
     if (capacity < b.colors * 4U || !readAt(b.palette, buf, b.colors * 4U)) return false;
     for (int i = 0; i < b.colors; ++i) {
       const uint8_t* p = buf + 4 * i;
       pal[i] = bmpLuma(p[0], p[1], p[2]);
+      if (pal[i] != i) identity = false;
     }
   }
-  int chunk = (int)(capacity / b.rowB);
-  for (int y = 0; y < height; y += chunk) {
-    int count = height - y < chunk ? height - y : chunk;
-    if (!readAt(b.off + uint32_t(y) * b.rowB, buf, b.rowB * count)) return false;
+  // 小调色板要逐像素校验，包括不参与采样的行。其余 BMP 可跳过整行。
+  // 8 位二倍预览的相邻采样行间隔太小，连续读比频繁寻道更划算。
+  const bool checkIndices = b.bpp == 8 && b.colors < 256;
+  const bool sparse = !checkIndices && (step >= 5 || (step > 1 && b.bpp == 24));
+  const int chunk = sparse ? 1 : int(capacity / b.rowB);
+  const int advance = sparse ? step : chunk;
+  const uint32_t end = b.off + uint32_t(height) * b.rowB;
+  for (int y = sparse && b.h > 0 ? step - 1 : 0; y < height; y += advance) {
+    const int count = height - y < chunk ? height - y : chunk;
+    const uint32_t off = b.off + uint32_t(y) * b.rowB;
+    uint32_t skip = 0, length = b.rowB * count;
+    if (sparse) {
+      // 一次多扇区读覆盖整行，避免行首、行中、行尾分别发 SD 指令。
+      // 末行不可读过文件尾，调用方提供的缓冲较小时仍可精确读取一行。
+      const uint32_t prefix = off % 512;
+      const uint32_t aligned = (prefix + length + 511U) & ~511U;
+      if (aligned <= capacity) {
+        skip = prefix;
+        const uint32_t available = end - (off - skip);
+        length = aligned < available ? aligned : available;
+      }
+    }
+    if (!readAt(off - skip, buf, length)) return false;
     for (int j = 0; j < count; ++j) {
-      int sy = b.h < 0 ? y + j : height - 1 - y - j;
-      uint8_t* dst = (sy % step == 0) ? out + size_t(sy / step) * (b.w / step) : nullptr;
-      const uint8_t* src = buf + size_t(j) * b.rowB;
-      int sample = 0;
-      for (int x = 0; x < b.w; ++x) {
-        uint8_t v;
-        if (b.bpp == 8) {
-          if (*src >= b.colors) return false;
-          v = pal[*src++];
-        } else {
-          v = bmpLuma(src[0], src[1], src[2]);
-          src += 3;
+      const int sy = b.h < 0 ? y + j : height - 1 - y - j;
+      const uint8_t* src = buf + skip + size_t(j) * b.rowB;
+      if (checkIndices) {
+        for (int x = 0; x < b.w; ++x) if (src[x] >= b.colors) return false;
+      }
+      if (sy % step) continue;
+      uint8_t* dst = out + size_t(sy / step) * (b.w / step);
+      if (b.bpp == 24) {
+        for (int x = 0; x < b.w; x += step) {
+          const uint8_t* p = src + size_t(x) * 3;
+          *dst++ = bmpLuma(p[0], p[1], p[2]);
         }
-        if (dst && x == sample) { *dst++ = v; sample += step; }
+      } else if (identity && step == 1) {
+        memcpy(dst, src, b.w);
+      } else {
+        for (int x = 0; x < b.w; x += step) *dst++ = pal[src[x]];
       }
     }
   }

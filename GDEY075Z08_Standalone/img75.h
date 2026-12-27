@@ -10,6 +10,7 @@
 #include "control75.h"
 #include "sdguard75.h"
 #include "sdlist75.h"
+#include "sdread75.h"
 
 #define IMG_DIR "/img"
 #define IMG_W SCR_W
@@ -85,7 +86,7 @@ static String imgPick(const String* bad = nullptr, int nbad = 0)
 // ---------------------------------------------------------------- 读图 + 量化
 // 只在同任务持有卡锁时复用缓冲。网页与上屏各自有读卡预算，
 // 卡忙时先返回让浏览器重试，避免一次 HTTP 请求把排版拦住几十秒。
-static constexpr int IMG_CH_ROWS = 16;
+static constexpr size_t IMG_CH_BYTES = 32768;
 static uint8_t* gImgChunk = nullptr;
 
 static bool imgDecodeFile(const String& path, uint8_t* dst, int step,
@@ -101,16 +102,14 @@ static bool imgDecodeFile(const String& path, uint8_t* dst, int step,
   uint32_t limit = preview ? 4200U : 15000U;
   unsigned retries = 0;
   auto expired = [&]() { return uint32_t(millis() - start) >= limit; };
-  File f;
+  SdReadFile f;
   auto read = [&](uint32_t off, uint8_t* buf, uint32_t n, unsigned retry) {
     if (retry) { ++retries; f.close(); delay(12); }
-    if (!f) f = SD.open(path, FILE_READ);
-    if (!f || expired()) return false;
-    if (f.position() != off && !f.seek(off)) return false;
-    return !expired() && f.read(buf, n) == n;
+    if (!f && !f.open(path.c_str())) return false;
+    return !expired() && f.seek(off) && !expired() && f.read(buf, n);
   };
   auto readAt = [&](uint32_t off, uint8_t* buf, uint32_t n) {
-    const bool ok = bmpReadSpan(off, buf, n, read, expired);
+    const bool ok = bmpReadSpan(off, buf, n, read, expired, sdBlockBytes(sdKHz));
     if (!ok) Serial.printf("img: read failed offset=%lu elapsed=%lums retries=%u deadline=%d\n",
                            (unsigned long)off, (unsigned long)(millis() - start), retries, (int)expired());
     if (unavailable) *unavailable = !ok;
@@ -126,9 +125,8 @@ static bool imgDecodeFile(const String& path, uint8_t* dst, int step,
     const uint32_t allowance = limit + 12U * bi.rowB * IMG_H / sdKHz;
     limit = allowance < 10000U ? allowance : 10000U;
   }
-  constexpr size_t cap = (size_t)IMG_W * 3 * IMG_CH_ROWS;
-  if (!gImgChunk) gImgChunk = (uint8_t*)heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  const bool decoded = bmpDecode(bi, readAt, gImgChunk, bi.rowB * IMG_CH_ROWS, dst, step);
+  if (!gImgChunk) gImgChunk = (uint8_t*)heap_caps_malloc(IMG_CH_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  const bool decoded = bmpDecode(bi, readAt, gImgChunk, IMG_CH_BYTES, dst, step);
   if (decoded && (retries || millis() - start > 1750U))
     Serial.printf("img: decoded step=%d in %lums retries=%u\n", step, (unsigned long)(millis() - start), retries);
   return decoded;

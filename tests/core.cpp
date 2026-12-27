@@ -16,15 +16,46 @@
 #include "lru75.h"
 #include "replace75.h"
 #include "sdlist75.h"
+#include "sdread75.h"
+
+static void sdReadTests() {
+  testFat::data={5,6,7,8,9};
+  uint8_t dst[3]{};
+  {
+    SdReadFile f;
+    testFat::open=FR_DISK_ERR;
+    assert(!f.open("/test") && !f && !f.seek(0) && !f.read(dst,1) && !f.size());
+    testFat::open=FR_OK;
+    assert(f.open("/test") && f.size()==5);
+    assert(f.seek(0) && f.read(dst,2) && dst[0]==5 && dst[1]==6);
+    assert(f.seek(2) && f.read(dst,3) && dst[2]==9 && testFat::seeks==0);
+    assert(!f.seek(6) && !f.read(dst,1) && testFat::seeks==0);
+    testFat::clipped=true;
+    assert(!f.seek(3));
+    testFat::clipped=false;
+    testFat::shortRead=true;
+    assert(f.seek(1) && !f.read(dst,3));
+    testFat::shortRead=false;
+    testFat::failRead=true;
+    assert(f.seek(1) && !f.read(dst,2));
+    testFat::failRead=false;
+    assert(f.open("/test") && testFat::fileCloses==1 && f.read(dst,3) && dst[2]==7);
+    f.close();
+    f.close();
+    assert(!f && testFat::fileCloses==2 && f.open("/test"));
+  }
+  assert(testFat::fileCloses==3);
+  std::cout<<"PASS: direct FatFs reads, no redundant seeks, clipped seeks, short reads, reopen and close\n";
+}
 
 static void readSpanTests() {
-  std::array<uint8_t,12800> buf{};
+  std::array<uint8_t,3*32768+77> buf{};
   const uint32_t start = 1078;
   unsigned calls = 0;
   auto read = [&](uint32_t off, uint8_t* dst, uint32_t len, unsigned retry) {
     ++calls;
-    assert(len <= 4096 && dst == buf.data() + off - start);
-    if (off == start + 4096 && retry < 2) {
+    assert(len <= 32768 && dst == buf.data() + off - start);
+    if (off == start + 32768 && retry < 2) {
       memset(dst, 0xFF, len / 2);
       return false;
     }
@@ -45,6 +76,11 @@ static void readSpanTests() {
   };
   assert(!bmpReadSpan(start,buf.data(),buf.size(),fail,never));
   assert(calls==3);
+  assert(!bmpReadSpan(start,buf.data(),buf.size(),read,never,0));
+  assert(!bmpReadSpan(UINT32_MAX-1,buf.data(),5,read,never));
+  calls=0;
+  auto slow=[&](auto,auto,auto len,auto) { ++calls; return len<=4096; };
+  assert(bmpReadSpan(0,buf.data(),12800,slow,never,4096) && calls==4);
   std::cout<<"PASS: bounded image reads, partial overwrite, retries, deadline and tail\n";
 }
 
@@ -397,19 +433,58 @@ static void imageTests() {
     put32(bad,10,UINT32_MAX-10);
     assert(!bmpParse(bad.data(),bad.size(),W,H,true).ok);
     int calls=0;
+    size_t transferred=0;
     auto readAt=[&](uint32_t offset,uint8_t* dst,uint32_t n){
       ++calls;
-      assert(offset+n<=file.size());memcpy(dst,file.data()+offset,n);return true;
+      transferred+=n;
+      assert(size_t(offset)+n<=file.size());memcpy(dst,file.data()+offset,n);return true;
     };
-    for(int step:{1,2,5}) {
+    for(int step:{1,2,5}) for (uint32_t cap:{std::max(1024U,info.rowB),32768U}) {
       calls=0;
-      Buffer scratch(info.rowB*16),out(P/(step*step));
+      transferred=0;
+      Buffer scratch(cap),out(P/(step*step));
       assert(bmpDecode(info,readAt,scratch.data(),scratch.size(),out.data(),step));
-      assert(calls==(bpp==8?31:30));
+      const int chunk=int(cap/info.rowB);
+      bool sparse=step==5 || (step==2 && bpp==24);
+      assert(calls==(bpp==8)+(sparse ? H/step : (H+chunk-1)/chunk));
+      if(sparse) {
+        assert(transferred < file.size()*(step==5?0.36:0.66));
+        if (cap==32768U && topDown)
+          std::cout<<"BMP "<<bpp<<" bpp step "<<step<<": "<<transferred<<" of "<<file.size()<<" bytes incl palette, excluding header\n";
+      }
       for(int y=0;y<H;y+=step)for(int x=0;x<W;x+=step)
         assert(out.at((y/step)*(W/step)+x/step)==target[y*W+x]);
       auto fail=[](uint32_t,uint8_t*,uint32_t){return false;};
       assert(!bmpDecode(info,fail,scratch.data(),scratch.size(),out.data(),step));
+    }
+  }
+  // Padded rows, minimal buffer, exact gray palette and an out-of-range index
+  // on an unsampled row and column. An invalid palette index must still fail.
+  {
+    constexpr int w=10,h=10,row=12;
+    Buffer file(BMP_HDR+row*h),scratch(1024),out(w*h);
+    bmpHeader(file.data(),w,h,row*h);
+    for(int y=0;y<h;y++) for(int x=0;x<w;x++) file[BMP_HDR+row*y+x]=uint8_t(y*w+x);
+    auto readAt=[&](uint32_t off,uint8_t* dst,uint32_t n) {
+      assert(size_t(off)+n<=file.size() && n<=scratch.size());
+      memcpy(dst,file.data()+off,n);
+      return true;
+    };
+    for(bool top:{true,false}) {
+      put32(file,22,top?-h:h);
+      put32(file,46,256);
+      auto info=bmpParse(file.data(),file.size(),w,h,true);
+      for(int step:{1,2,5}) {
+        assert(bmpDecode(info,readAt,scratch.data(),scratch.size(),out.data(),step));
+        for(int y=0;y<h;y+=step) for(int x=0;x<w;x+=step)
+          assert(out[(y/step)*(w/step)+x/step]==(top?y:h-1-y)*w+x);
+      }
+      put32(file,46,100);
+      info=bmpParse(file.data(),file.size(),w,h,true);
+      assert(bmpDecode(info,readAt,scratch.data(),scratch.size(),out.data(),5));
+      file[BMP_HDR+row+1]=100;
+      assert(!bmpDecode(info,readAt,scratch.data(),scratch.size(),out.data(),5));
+      file[BMP_HDR+row+1]=11;
     }
   }
   std::cout << "PASS: 8/24-bit BMP, color palette, both orientations, thumbnail parity, bad headers and short reads\n";
@@ -460,6 +535,7 @@ int main() {
   serialTests();
   configTests();
   writeTests();
+  sdReadTests();
   readSpanTests();
   directoryTests();
   galleryIndexTests();

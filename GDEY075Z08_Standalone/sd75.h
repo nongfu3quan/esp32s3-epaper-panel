@@ -4,6 +4,7 @@
 #include <SPI.h>
 #include <driver/gpio.h>
 #include "sdlist75.h"
+#include "sdread75.h"
 #include <esp_system.h>
 #include <HTTPClient.h>
 #include <freertos/FreeRTOS.h>
@@ -92,35 +93,44 @@ static bool sdWriteLine(const char* path, const char* s)
   return true;
 }
 
+// 正常速度用多扇区大块读，回落到慢速卡时保持原 4 KiB 超时检查间隔。
+static constexpr uint32_t sdBlockBytes(uint32_t khz) { return khz >= 20000 ? 32768 : 4096; }
+
 // 在 SD 卡空闲时检查连续读取。使用字体文件，不碰用户照片与配置。
 // 没装字体的相框仍能用。区分文件确实不存在与控制器读失败。
 static bool sdProbe(uint32_t khz)
 {
-  constexpr uint32_t block = 4096, bytes = 64 * block;
-  File f;
+  constexpr uint32_t bytes = 256 * 1024;
+  uint32_t block = sdBlockBytes(khz);
+  SdReadFile f;
   for (const char* path : {"/fonts/msyh.ttc", "/fonts/ui.ttc", "/fonts/msyhbd.ttc"}) {
     bool exists;
     uint64_t size;
     if (!sdFileInfo(path, exists, size)) return false;
     if (!exists || size < bytes) continue;
-    f = SD.open(path, FILE_READ);
-    if (!f) return false;
+    if (!f.open(path)) return false;
     break;
   }
   if (!f) return true;
   uint8_t* buf = (uint8_t*)heap_caps_malloc(block, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf && block > 4096) {
+    block = 4096;
+    buf = (uint8_t*)heap_caps_malloc(block, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  }
   if (!buf) return true;
   const uint32_t start = millis(), limit = 150 + bytes * 14U / khz;
   uint32_t done = 0;
   while (done < bytes && uint32_t(millis() - start) < limit) {
-    if (f.read(buf, block) != block) break;
+    if (!f.read(buf, block)) break;
     done += block;
   }
   const uint32_t elapsed = millis() - start;
   heap_caps_free(buf);
   const bool ok = done == bytes && elapsed <= limit;
-  Serial.printf("sd: %lu kHz probe %lu KiB in %lums%s\n", (unsigned long)khz,
-                (unsigned long)(done / 1024), (unsigned long)elapsed, ok ? "" : " slow or short");
+  Serial.printf("sd: %lu kHz probe %lu KiB in %lums%s block=%lu KiB rate=%lu KiB/s\n",
+                (unsigned long)khz, (unsigned long)(done / 1024), (unsigned long)elapsed,
+                ok ? "" : " slow or short", (unsigned long)(block / 1024),
+                (unsigned long)(elapsed ? done / 1024 * 1000 / elapsed : 0));
   return ok;
 }
 
@@ -129,6 +139,7 @@ static bool sdProbe(uint32_t khz)
 struct SdMode { uint32_t hz; gpio_drive_cap_t drive; };
 static constexpr SdMode sdModes[] = {
   {SD_FREQ, GPIO_DRIVE_CAP_0}, {SD_FREQ, GPIO_DRIVE_CAP_1}, {SD_FREQ, GPIO_DRIVE_CAP_DEFAULT},
+  {20000000, GPIO_DRIVE_CAP_0}, {10000000, GPIO_DRIVE_CAP_0},
   {4000000, GPIO_DRIVE_CAP_0}, {4000000, GPIO_DRIVE_CAP_DEFAULT}, {2000000, GPIO_DRIVE_CAP_0}
 };
 static unsigned sdModeIndex = 0;
@@ -196,18 +207,29 @@ int quoteSlot(int hour)
   return 5;
 }
 
+// 每次取一批文本，按字节拼接以保留跨块的 UTF-8 字符。短读时丢弃本次结果。
+static bool sdReadText(const char* path, String& out, uint32_t limit)
+{
+  SdReadFile f;
+  if (!f.open(path) || f.size() > limit) return false;
+  uint32_t left = (uint32_t)f.size();
+  if (!out.reserve(left)) return false;
+  uint8_t buf[1024];
+  while (left) {
+    const uint32_t n = left < sizeof(buf) ? left : sizeof(buf);
+    if (!f.read(buf, n) || memchr(buf, 0, n) || !out.concat(buf, n)) return false;
+    left -= n;
+  }
+  return true;
+}
+
 bool sdQuote(int slot, String& out)
 {
   SdGuard guard;
   if (!guard.held || !sdOk || slot < 0 || slot > 5) return false;
-  File f = SD.open(QT_FILE[slot], FILE_READ);
-  if (!f) return false;
   String all;
-  all.reserve(4096);
-  while (f.available()) all += (char)f.read();
-  f.close();
+  if (!sdReadText(QT_FILE[slot], all, INT32_MAX) || !all.length()) return false;
   guard.release();
-  if (!all.length()) return false;
 
   const char* p = all.c_str();
   int n = 0;
@@ -230,7 +252,7 @@ bool sdQuote(int slot, String& out)
     if (!s) break;
     const char* e = strchr(s, '\n');
     if (!e) e = s + strlen(s);
-    String one = String(s).substring(0, e - s);
+    String one(s, (unsigned int)(e - s));
     one.trim();
     if (!one.length()) continue;
     if (gQuoteOk && !gQuoteOk(one.c_str())) continue;
@@ -280,7 +302,9 @@ void sdDumpLog()
     File f = SD.open(p, FILE_READ);
     if (!f) { Serial.printf("sd: %s missing\n", p); continue; }
     Serial.printf("--- %s (%lu KB) ---\n", p, (unsigned long)(f.size() / 1024));
-    while (f.available()) Serial.write(f.read());
+    uint8_t buf[512];
+    size_t got;
+    while ((got = f.read(buf, sizeof(buf))) > 0 && got <= sizeof(buf)) Serial.write(buf, got);
     f.close();
   }
   Serial.println("--- end ---");
@@ -430,12 +454,9 @@ bool quoteCacheGet(int slot, int stamp, String& msg, String& src)
 {
   SdGuard guard;
   if (!guard.held || !sdOk || !restoreBackup(SD, "/quotes/cache.txt", "/quotes/cache.bak")) return false;
-  File f = SD.open("/quotes/cache.txt", FILE_READ);
-  if (!f || f.size() > 16384) return false;
   String all;
-  all.reserve(f.size());
-  while (f.available()) all += (char)f.read();
-  f.close();
+  if (!sdReadText("/quotes/cache.txt", all, 16384)) return false;
+  guard.release();
   int start = 0;
   while (start < (int)all.length()) {
     int end = all.indexOf('\n', start);
@@ -460,10 +481,7 @@ void quoteCachePut(int slot, int stamp, const String& msg, const String& src)
   if (!guard.held || !sdOk || !msg.length()) return;
   if (!SD.exists("/quotes") && !SD.mkdir("/quotes")) return;
   String all;
-  if (SD.exists("/quotes/cache.txt")) {
-    File f = SD.open("/quotes/cache.txt", FILE_READ);
-    if (f && f.size() <= 16384) { all.reserve(f.size()); while (f.available()) all += (char)f.read(); f.close(); }
-  }
+  if (SD.exists("/quotes/cache.txt") && !sdReadText("/quotes/cache.txt", all, 16384)) return;
   String keep;
   int start = 0, lines = 0;
   while (start < (int)all.length()) {
