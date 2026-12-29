@@ -1,5 +1,6 @@
 // Run the actual app loop and command consumer with a monotonic fake clock.
 // test.ps1 extracts the production functions; peripheral calls below are spies.
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <ctime>
@@ -38,8 +39,7 @@ struct String:std::string {
     return size()==strlen(other)&&std::equal(begin(),end(),other,[](char a,char b){return tolower((uint8_t)a)==tolower((uint8_t)b);});
   }
 };
-struct {int status(){return WL_CONNECTED;}} WiFi;
-struct {void restart(){++reboots;}} ESP;
+
 struct {void println(const char*){} void printf(const char*,...){} } Serial;
 static uint32_t millis(){return nowMs;}
 static void delay(uint32_t t){nowMs+=t;assert(++delays<2000000);}
@@ -49,7 +49,10 @@ static int firstPage(){return firstEnabled(cfg);}
 static bool cfgSaveSd(){++saves;return saveOk;}
 static bool geocodeCity(const char*,float&,float&){return false;}
 static void webDiskStats(){} static void webPublishCfg(){}
-static void wifiJoin(int){} static void beat(){} static void clearQuoteCache(){}
+static void beat(){} static void clearQuoteCache(){}
+#include "fake/radio.h"
+#include "wifi.inc"
+static void wifiShowAddress(bool);
 static void dropPrefetch(){}
 static bool validClock(const struct tm& t) { return t.tm_year >= 123; }
 struct WxData {} wx;
@@ -84,10 +87,13 @@ static void sdLogPage(const char*,uint32_t,uint32_t){
 }
 static void ledPulseWhite(int){} static void prewarmGlyphs(){}
 static void prefetchPage(Env&){if(atPrefetch)atPrefetch();}
-static void simulatedLocalTime(const time_t*,tm* t){*t={};}
+static bool hadClock=false, timeSynced=false;
+static void simulatedLocalTime(const time_t*,tm* t){*t={};if(timeSynced)t->tm_year=126;}
 #define localtime_r simulatedLocalTime
 #include "scheduler.inc"
 #undef localtime_r
+#include "portal.inc"
+#include "portal_tests.h"
 
 int main(){
   cfg.mode=MODE_INFO;
@@ -148,13 +154,34 @@ int main(){
   queue.push_back({Action::Deleted,0,false,"FIXED.BMP"});
   webApplyPending();
   assert(!*cfg.imgFix);
+  // The first weather frame already includes an SNTP result received in flight.
+  // A cached or undated frame still needs the normal recovery redraw.
+  auto weatherFrame=[](bool live,bool synced) {
+    wxFresh=live;timeSynced=synced;hadClock=false;
+    queue.push_back({Action::Jump,1});
+    appLoop();
+    assert(screens.back()==0 && hadClock==(live && synced));
+  };
+  weatherFrame(false,true);
+  weatherFrame(true,false);
+  weatherFrame(true,true);
+  const int savedBeforeTrial=saves;
+  wifiKick();
+  assert(!wifiConfigured() && !WiFi.begins);
+  queue.push_back({Action::Wifi,0,false,"missing","wrong-password"});
+  webApplyPending();
+  assert(saves==savedBeforeTrial && !reboots && WiFi.autoReconnect && wifiStep==WifiStep::Failed);
+  assert(!strcmp(cfg.ssid,"YOUR_SSID") && !strcmp(cfg.pass,"YOUR_PASSWORD"));
   saveOk=false;
   queue.push_back({Action::Wifi,0,false,"guest","example"});
   webApplyPending();
   assert(!reboots && webSaveState==-1 && !strcmp(cfg.ssid,"YOUR_SSID"));
+  assert(WiFi.autoReconnect && wifiStep==WifiStep::Storage && !strcmp(cfg.pass,"YOUR_PASSWORD"));
   saveOk=true;
   queue.push_back({Action::Wifi,0,false,"guest","example"});
   webApplyPending();
+  assert(wifiStep==WifiStep::Connected && addresses==1 && address=="192.168.1.75");
   assert(reboots==1 && webSaveState==1 && !strcmp(cfg.ssid,"guest"));
+  portalTests();
   std::cout<<"PASS: production scheduler, 24-hour wait through wrap, interval reset, temporary photo, queued mode switch, ordered pages, prefetch and Wi-Fi rollback\n";
 }

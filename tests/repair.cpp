@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <ctime>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -126,6 +127,48 @@ void run(){
 }
 }
 
+namespace networkTest {
+constexpr int WL_CONNECTED=1;
+static bool online=true;
+static int handshake,stream,tcp,requests;
+static struct {int status(){return online?WL_CONNECTED:0;}} WiFi;
+static struct {unsigned getFreeHeap(){return 0;}} ESP;
+struct WiFiClientSecure {
+  void setInsecure(){}
+  void setHandshakeTimeout(unsigned long seconds){handshake=int(seconds);}
+  void lastError(char*,size_t){}
+};
+struct HTTPClient {
+  void setTimeout(int ms){stream=ms;}
+  void setConnectTimeout(int ms){tcp=ms;}
+  bool begin(WiFiClientSecure&,const char*){return true;}
+  void addHeader(const char*,const char*){}
+  int GET(){++requests;return 200;}
+  String getString(){return "ok";}
+  void end(){}
+};
+#include "http.inc"
+void run(){
+  String body;
+  ticks=UINT32_MAX-2000;
+  netBudget(9000);
+  assert(httpGet("forecast",body,nullptr,6000) && body=="ok");
+  assert(handshake==6 && stream==6000 && tcp==6000);
+  ticks+=4000;
+  assert(httpGet("air",body,nullptr,3000));
+  assert(handshake==3 && stream==3000 && tcp==3000);
+  ticks+=3500;
+  assert(httpGet("last",body));
+  assert(handshake==1 && stream==1500 && tcp==1500);
+  ++ticks;
+  assert(!httpGet("exhausted",body) && requests==3);
+  netBudgetClear();
+  online=false;
+  assert(!httpGet("offline",body) && requests==3);
+  std::cout<<"PASS: TLS seconds, TCP/read milliseconds, page budget across wrap and offline skip\n";
+}
+}
+
 namespace offlineTest {
 static bool online=false,ready=true,wasOnline=false,hadClock=false;
 static int reconnects=0,redraws=0,drops=0,caches=0;
@@ -138,6 +181,7 @@ static uint32_t wxFailAt=1;
 static int gPageVis=0;
 static bool frame=false;
 static bool modeInfo(){return !frame;}
+static void wifiPortalTick(){} static bool wifiConfigured(){return true;}
 static void pollSerial(){} static void webApplyPending(){}
 static void dropPrefetch(){++drops;}
 static void wxCacheGet(WxData&){++caches;}
@@ -165,5 +209,6 @@ void run(){
 int main(){
   marketTest();
   fontTest::run();
+  networkTest::run();
   offlineTest::run();
 }

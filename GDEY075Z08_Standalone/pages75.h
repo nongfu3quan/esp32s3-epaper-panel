@@ -348,7 +348,7 @@ static void monthGrid(const struct tm& t)
       snprintf(lab, sizeof(lab), "%s", sf);
       hi = true;
     } else if (lunarAt(y, m, day, L)) {
-      uint8_t fi = pgm_read_byte(&FEST_TAB[L.idx]);
+      uint8_t fi = L.fest;
       if (fi && festKeep(FEST_NAMES[fi - 1])) {
         snprintf(lab, sizeof(lab), "%s", FEST_NAMES[fi - 1]);
         hi = true;
@@ -726,7 +726,7 @@ void pageCountdown(const Env& e)
 // ---------------------------------------------------------------- daily quote
 static bool isBreak(char c)
 {
-  static const char* P = "，。！？、；：,.!?;:~～…“”‘’（）()【】";
+  static const char* P = "，。！？、；：,.!?;:~～…“”’（）()【】";
   return c && strchr(P, c) != nullptr;
 }
 

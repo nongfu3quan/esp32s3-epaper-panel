@@ -29,8 +29,8 @@ struct WxData {
 static std::atomic<uint32_t> gBeat{0};
 static inline void beat() { gBeat.fetch_add(1, std::memory_order_relaxed); }
 
-// One total time budget per page: no matter how many endpoints a page calls,
-// the whole round can never block longer than this.
+// Stop starting requests as the page budget expires. DNS, TCP, TLS and
+// response reads have separate timeouts, so this is not a hard deadline.
 static uint32_t gNetDeadline = 0;
 static inline void netBudget(uint32_t ms) { gNetDeadline = millis() + ms; }
 static inline int32_t netLeft()
@@ -55,7 +55,9 @@ static bool httpGet(const char* url, String& body, const char* referer = nullptr
 
   WiFiClientSecure cli;
   cli.setInsecure();
-  cli.setTimeout(timeout / 1000 > 0 ? timeout / 1000 : 1);
+  // The core uses seconds for the TLS handshake (default 120 s). HTTPClient
+  // sets the stream and TCP timeouts separately, in milliseconds.
+  cli.setHandshakeTimeout(timeout >= 1000 ? timeout / 1000 : 1);
   HTTPClient http;
   http.setTimeout(timeout);
   http.setConnectTimeout(timeout);
@@ -180,44 +182,7 @@ static bool geocodeCity(const char* name, float& lat, float& lon)
   return true;
 }
 
-// ---------------------------------------------------------------- wifi
-// 只发起连接，不等待：开机时放在 26 s 三色全刷之前，让关联和全刷并行。
-void wifiKick()
-{
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.begin(cfg.ssid, cfg.pass);
-}
-
-bool wifiWait(int secs)
-{
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("WiFi ok %s\n", WiFi.localIP().toString().c_str());
-    beat();
-    return true;
-  }
-  uint32_t t0 = millis();
-  while (millis() - t0 < (uint32_t)secs * 1000) {
-    if (WiFi.status() == WL_CONNECTED) {
-      Serial.printf("WiFi ok %s\n", WiFi.localIP().toString().c_str());
-      beat();
-      return true;
-    }
-    beat();
-    vTaskDelay(pdMS_TO_TICKS(250));
-  }
-  Serial.println("WiFi failed");
-  return false;
-}
-
-bool wifiJoin(int secs)
-{
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  if (WiFi.status() == WL_CONNECTED) return true;
-  WiFi.begin(cfg.ssid, cfg.pass);
-  return wifiWait(secs);
-}
+#include "wifi75.h"
 
 static constexpr time_t CLOCK_MIN_TIME = 1700000000;
 static bool validClock(const struct tm& t) { return t.tm_year >= 123; }
@@ -241,7 +206,10 @@ bool fetchWeather(WxData& w)
            "precipitation_probability_max,sunrise,sunset,uv_index_max"
            "&timezone=auto&forecast_days=7", cfg.lat, cfg.lon);
   String body;
-  if (!httpGet(url, body, nullptr, 6000)) { Serial.println("wx http fail"); return false; }
+  uint32_t started = millis();
+  const bool forecast = httpGet(url, body, nullptr, 6000);
+  Serial.printf("wx: forecast %lums ok=%d\n", (unsigned long)(millis() - started), (int)forecast);
+  if (!forecast) return false;
 
   JsonDocument doc;
   if (deserializeJson(doc, body) != DeserializationError::Ok) {
@@ -290,10 +258,12 @@ bool fetchWeather(WxData& w)
            "&current=european_aqi&timezone=auto", cfg.lat, cfg.lon);
   w.aqi = -1;
   String ab;
+  started = millis();
   if (httpGet(url, ab, nullptr, 3000)) {
     JsonDocument a;
     if (!deserializeJson(a, ab)) w.aqi = a["current"]["european_aqi"].as<int>();
   }
+  Serial.printf("wx: air %lums ok=%d\n", (unsigned long)(millis() - started), (int)(w.aqi >= 0));
   w.cachedYmd = 0;
   w.ok = true;
   return true;

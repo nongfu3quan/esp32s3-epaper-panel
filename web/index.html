@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" id="themeColor" content="#f4f6f3">
+<meta name="theme-color" id="themeColor" content="#f6f7fb">
 <title>墨屏 · 设备控制台</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="app.css">
@@ -41,32 +41,58 @@
  <symbol id="news" viewBox="0 0 24 24"><path d="M5 19V4h16v15a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9m6-1h8m-8 4h5m-5 4h8"/></symbol>
  <symbol id="weather" viewBox="0 0 24 24"><path d="M6 20a4 4 0 0 1 0-8 5.5 5.5 0 0 1 10.7 1H18a3.5 3.5 0 0 1 0 7Zm7-13a4 4 0 1 1 6 5M17 2v1m-6 0 1 1m10 0-1 1m1 4h1"/></symbol>
  <symbol id="undo" viewBox="0 0 24 24"><path d="m9 4-6 6 6 6M4 10h10a6 6 0 0 1 6 6v2"/></symbol>
- <symbol id="mountains" viewBox="0 0 240 110">
-  <circle cx="169" cy="34" r="14" fill="#e48b61"/>
-  <path opacity=".12" d="M0 98 38 80l9 1 32-23 8 3 15-13 8 4 35-27 7 5 7 12 10 3 11 14 24-6 36 12v45H0Z"/>
-  <path opacity=".19" d="m18 110 56-29 24-2 31-18 9 2 21-9 11-1 25-23 8 5 13-9 24 9v75Z"/>
-  <path opacity=".22" d="m70 110 42-24 15 3 33-14 8 1 16-10 13-3 13-12 8 2 22-21v78Z"/>
-  <path opacity=".32" d="m126 110 29-13 28-5 19-10 22-5 16-12v45Z"/>
-  <path stroke="currentColor" fill="none" stroke-width="1.4" stroke-linecap="round" d="M110 26q4 0 7 4 1-4 6-5m5-10q3 0 5 3 2-3 5-3m-43 8 4 2 4-3" opacity=".8"/>
- </symbol>
+ <symbol id="edit" viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L20 8a3 3 0 0 0-4-4ZM14 6l4 4"/></symbol>
 </defs></svg>
 
 <header>
- <div class="wrap header-inner">
+ <div class="row badgebar">
   <a class="brand" href="#home" aria-label="墨屏首页">
-   <svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="currentColor"/><circle cx="27" cy="12" r="4" fill="#ffbc88"/><path d="m6 28 10-17 6 11 4-4 8 10Z" fill="#fff"/><path d="m12 28 5-6 7 6Z" fill="currentColor"/></svg>
-   墨屏<span>7.5″</span>
+   <svg viewBox="0 0 40 40" aria-hidden="true">
+    <rect width="40" height="40" rx="12" fill="currentColor"/>
+    <circle cx="28" cy="11" r="4" fill="#ffdaa0"/>
+    <path fill="#c5bfff" d="M5 25 16 9l11 18H5Z"/>
+    <path fill="white" d="M5 29 16 16l5 7 6-6 8 12q-13-3-23 2Z"/>
+    <path fill="currentColor" d="m8 27 8-11-3 8 4-1Z"/>
+   </svg>墨屏
   </a>
-  <nav id="tabs" aria-label="控制台导航">
-   <a href="#home" aria-current="page"><svg><use href="#grid"/></svg>概览</a>
-   <a id="navGallery" href="#gallery"><svg><use href="#photo"/></svg>图库</a>
-   <a id="navRotation" href="#rotation"><svg><use href="#stack"/></svg>信息轮播</a>
-   <a href="#device"><svg><use href="#chip"/></svg>设备</a>
-  </nav>
-  <div class="header-tools row"><a class="connection" href="#device" title="查看设备设置"><span id="online" role="status">连接中</span><span id="addr"></span></a>
-   <button id="theme" class="icon" title="深色模式" aria-label="深色模式" aria-pressed="false"><svg class="night"><use href="#moon"/></svg><svg class="day"><use href="#sun"/></svg></button>
-  </div>
+  <button id="theme" class="icon push" title="切换主题" aria-label="切换深浅色" aria-pressed="false"><svg class="night"><use href="#moon"/></svg><svg class="day"><use href="#sun"/></svg></button>
  </div>
+ <nav id="tabs" aria-label="控制台导航">
+  <a href="#home" aria-current="page"><svg><use href="#grid"/></svg><span><i>屏幕</i>概览</span></a>
+  <a id="navGallery" href="#gallery"><svg><use href="#photo"/></svg><span><i>照片</i>图库</span></a>
+  <a id="navRotation" href="#rotation"><svg><use href="#stack"/></svg><span><i>信息</i>轮播</span></a>
+  <a href="#device"><svg><use href="#chip"/></svg><span>设备<i>设置</i></span></a>
+ </nav>
+ <div class="signature">
+  <svg class="vista" viewBox="0 0 240 220" aria-hidden="true">
+   <defs>
+    <linearGradient id="dusk" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".12"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient>
+    <path id="pine" d="M0 0-1-4H-9l5-7h-4l5-8h-3l4-8h-2l4-13 4 13H2l4 8H3l5 8H4l5 7H1L0 0Z"/>
+    <g id="grove"><use href="#pine"/><use href="#pine" transform="translate(9 -3) scale(.65)"/><use href="#pine" transform="translate(18 -1) scale(1.2)"/><use href="#pine" transform="translate(27) scale(.83)"/></g>
+   </defs>
+   <circle cx="152" cy="66" r="36" opacity=".14"/>
+   <path d="m44 58q5-1 8 3 2-5 7-6m7-11q4 0 6 3 2-4 5-4m-2 24q3-1 5 2 1-3 5-4" stroke="currentColor" fill="none" stroke-width="1.5"/>
+   <path opacity=".11" d="M0 73 32 92 43 87 66 99 98 78 109 80 128 61 132 64 137 60 153 79 159 78 163 84 178 86 219 58 240 68V147H0Z"/>
+   <path opacity=".14" d="M0 109 32 87 43 86 58 79 79 98 104 117 142 109 157 96 172 99 205 73 220 78 240 67V147H0Z"/>
+   <path opacity=".28" d="M0 91 36 110 58 115 65 121 90 124 108 136 132 127 159 124 195 104 213 103 240 88V149H0Z"/>
+   <path fill="url(#dusk)" d="M0 147H240V220H0Z"/>
+   <g opacity=".57">
+    <path d="M0 120 25 133 41 137 55 145 92 150 0 151Zm240-6-18 10-29 11-18 9-30 5h95Z"/>
+    <use href="#grove" transform="translate(7 132) scale(.85)"/><use href="#grove" transform="translate(35 143) scale(.54)"/>
+    <use href="#grove" transform="translate(51 147) scale(.32)"/><use href="#grove" transform="translate(166 147) scale(.34)"/>
+    <use href="#grove" transform="translate(180 143) scale(.62)"/><use href="#grove" transform="translate(195 138) scale(.52)"/>
+    <use href="#grove" transform="translate(213 132) scale(1.05)"/>
+   </g>
+   <path opacity=".86" d="M104 160h30l-5 3h-20Zm4-3 10-17v17Zm12 0v-28l10 28Z"/>
+   <path stroke="currentColor" opacity=".35" d="M0 154h56m6 0h15m77-2h8m4 0h74M12 159h30m4-1h15m104-1h56m-31 5h50M28 164h46m-53 5h28m7 5h21m78-5h43m4-1h30m-60 6h19m-90-8h35m-27 3h16m-10 4h13m-18 2h7m-4 5h10"/>
+  </svg>
+  <span>7.5″ 墨水屏 <b>·</b> ESP32-S3</span>
+ </div>
+ <a class="connection" href="#device" title="查看设备设置">
+  <span class="device-icon"><svg><use href="#wifi"/></svg></span>
+  <span id="online" role="status">连接中</span><span id="addr"></span>
+  <svg class="chev"><use href="#next"/></svg>
+ </a>
 </header>
 <main class="wrap">
  <div id="offline" class="notice" role="alert" hidden><span>设备暂时离线，保留上次画面，正在重连…</span><button id="retry" class="link">重新连接</button></div>
@@ -74,11 +100,14 @@
  <div id="job" class="notice" role="status" hidden><span class="spinner"></span><span id="jobt"></span><a href="#home" class="link">查看屏幕</a></div>
 
  <section id="pane-home" class="view">
-  <h1 class="sr">屏幕概览</h1>
+  <div class="row view-title">
+   <h1>屏幕概览</h1>
+   <button class="btn primary push" data-upload><svg><use href="#upload"/></svg>上传照片</button>
+  </div>
   <div class="hero">
    <article class="card preview">
     <div class="row">
-     <h2><svg><use href="#screen"/></svg>屏幕预览</h2><span class="resolution">800 × 480</span>
+     <h2><svg><use href="#screen"/></svg>当前画面</h2><span class="resolution">800 × 480</span>
      <div class="push controls">
       <button id="shotreload" class="icon" disabled aria-label="重新获取预览，不刷新墨屏" title="重新获取预览，不刷新墨屏"><svg><use href="#refresh"/></svg></button>
       <button id="expand" class="icon" disabled aria-label="全屏查看" title="全屏查看"><svg><use href="#full"/></svg></button>
@@ -91,7 +120,7 @@
     <div class="row caption">
      <svg class="caption-icon"><use id="currentIcon" href="#photo"/></svg><span id="current" class="ell">等待设备连接</span>
      <div class="row push" id="currentActions" hidden>
-      <button class="link" id="editCurrent"><svg><use href="#tune"/></svg>编辑</button>
+      <button class="link" id="editCurrent"><svg><use href="#tune"/></svg><span id="editLabel">编辑</span></button>
       <button class="link" id="pinCurrent" hidden><svg><use href="#pin"/></svg><span>固定此图</span></button>
      </div>
      <span id="upNext" class="hint push" hidden></span>
@@ -105,16 +134,16 @@
       <button id="mb-info" class="slow" aria-pressed="false"><svg><use href="#stack"/></svg>信息轮播</button>
      </div>
      <div class="timebox">
-      <svg class="landscape" aria-hidden="true" viewBox="0 0 240 110" preserveAspectRatio="xMaxYMax meet"><use href="#mountains"/></svg>
-      <div class="row"><span id="timeLabel">下次换图</span>
-       <button class="link push" id="intervalBtn" title="修改停留时间" disabled><span id="intervalText">停留时间</span><svg><use href="#next"/></svg></button>
+      <div class="time-copy">
+       <span id="timeLabel">下次换图</span>
+       <div id="countdown" class="clock">--:--</div>
+       <button class="link" id="intervalBtn" title="修改停留时间" disabled><span id="intervalText">停留时间</span><svg><use href="#edit"/></svg></button>
       </div>
-      <div id="countdown" class="clock">--:--</div>
-      <div id="meter" class="bar" aria-hidden="true"><span></span></div>
+      <div id="meter" aria-hidden="true"><span></span><svg><use href="#clock"/></svg></div>
      </div>
      <div class="actions" id="frameActions" hidden>
       <button class="btn primary slow" id="nextPhoto"><svg><use href="#shuffle"/></svg>换一张</button>
-      <button class="btn" data-upload><svg><use href="#upload"/></svg>上传照片</button>
+      <a class="btn" href="#gallery"><svg><use href="#photo"/></svg>从图库选</a>
      </div>
      <div class="actions" id="infoActions" hidden>
       <button class="btn primary slow" id="redraw"><svg><use href="#refresh"/></svg>刷新墨屏</button>
@@ -145,8 +174,7 @@
   </article>
   <article class="card quick" id="jump" hidden>
     <div class="row"><h2>快速跳页</h2>
-     <button class="link push" data-upload><svg><use href="#upload"/></svg>上传照片</button>
-     <a class="link" href="#gallery">临时选图<svg><use href="#next"/></svg></a>
+     <a class="link push" href="#gallery">临时选图<svg><use href="#next"/></svg></a>
     </div>
     <div id="pgs" aria-label="选择信息页"></div>
   </article>
@@ -249,18 +277,23 @@
     </article>
    </div>
    <div class="column">
-    <article class="card">
+    <article class="card" id="wireless">
      <h2><svg><use href="#wifi"/></svg>无线网络</h2>
+     <p class="pair-intro" id="pairIntro" hidden>选择 2.4 GHz 网络。即使手机提示无互联网，也请保持连接墨屏热点。热点开放约 3 分钟。</p>
      <div class="row smallRow"><span id="wifist" class="ell"></span><span class="muted" id="wifiSignal"></span></div>
      <details id="wifiDetails">
       <summary>更换 Wi-Fi</summary>
-      <p class="hint">仅支持 2.4 GHz。密码通过局域网明文发送，请在可信网络中操作。</p>
+      <p class="hint">仅支持 2.4 GHz。密码通过本地 HTTP 发送，请在可信网络操作。</p>
       <button id="scan" class="btn">扫描附近网络</button>
       <div id="nets" role="status"></div>
-      <label for="ssid">网络名称</label><input type="text" id="ssid" placeholder="输入或选择 Wi-Fi" maxlength="32" autocomplete="off">
-      <label for="pw">密码</label><div class="pwbox"><input type="password" id="pw" autocomplete="new-password" maxlength="63" placeholder="开放网络留空"><button id="showPass" class="icon" aria-label="显示密码" aria-pressed="false"><svg><use href="#eye"/></svg></button></div>
-      <div class="row end"><button id="wifiSave" class="btn primary">保存并重启设备</button></div>
+      <form id="wifiForm" method="post" autocomplete="off">
+      <label for="ssid">网络名称</label><input type="text" id="ssid" spellcheck="false" autocapitalize="none" placeholder="输入或选择 Wi-Fi" maxlength="32" autocomplete="off">
+      <label for="pw">密码</label><div class="pwbox"><input type="password" id="pw" autocomplete="new-password" maxlength="63" placeholder="开放网络留空"><button type="button" id="showPass" class="icon" aria-label="显示密码" aria-pressed="false"><svg><use href="#eye"/></svg></button></div>
+      <div class="row end"><button type="submit" id="wifiSave" class="btn primary">试连并保存</button></div>
+      </form>
      </details>
+     <p class="hint" role="status" id="wifiResult" hidden></p>
+     <p class="hint" id="wifiHelp">断网约 1 分钟后，扫码连接墨屏显示的热点。热点每次断网开放一次，持续约 3 分钟。错过后可重启墨屏重新配网，原设置会保留。</p>
     </article>
     <article class="card">
      <div class="row"><h2><svg><use href="#sd"/></svg>SD 卡存储</h2><button id="fsReload" class="icon push" aria-label="刷新存储用量" title="刷新存储用量"><svg><use href="#refresh"/></svg></button></div>
@@ -273,6 +306,7 @@
   </div>
  </section>
 </main>
+<section id="pair" aria-label="墨屏配网" hidden></section>
 
 <dialog id="interval" aria-labelledby="intervalTitle">
  <div class="row"><h2 id="intervalTitle">照片停留时间</h2><button class="icon push" data-close aria-label="关闭"><svg><use href="#close"/></svg></button></div>

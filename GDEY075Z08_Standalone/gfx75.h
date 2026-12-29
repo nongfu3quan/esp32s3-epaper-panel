@@ -1,10 +1,10 @@
 // Raster + text for the 800x480 tri-colour panel. Two 48 KB bit planes only:
-// glyphs and icons live in PROGMEM and are punched straight into the frame.
+// Glyphs come from SD. Weather masks are stored compressed in flash.
 #pragma once
 #include <math.h>
 #include <Arduino.h>
 #include <esp_heap_caps.h>
-
+#include <miniz.h>
 
 #include "icons75.h"
 #include "ft75.h"
@@ -122,34 +122,36 @@ void ring(int cx, int cy, int ro, int ri, int c)
 }
 
 
-// Icons are baked at two sizes; cx/cy is the centre like Image.paste.
-void pasteIcon(const char* name, int cx, int cy, int size)
+// Shared by the weather icons and the boot banner. Both use MSB-first mask rows.
+static void inkMask(const uint8_t* bits, int w, int h, int x0, int y0)
 {
-  const bool big = (size > 100);
-  const char* const* names = big ? icons226_name : icons66_name;
-  const uint16_t n = big ? icons226_n : icons66_n;
-  const uint8_t* bm = big ? icons226_bm : icons66_bm;
-  int px = big ? icons226_px : icons66_px;
-  int stride = big ? icons226_stride : icons66_stride;
-  int hit = -1;
-  for (uint16_t i = 0; i < n; i++) if (!strcmp(names[i], name)) { hit = (int)i; break; }
-  if (hit < 0) return;
-  const uint8_t* g = bm + (size_t)hit * stride * px;
-  int x0 = cx - px / 2, y0 = cy - px / 2;
-  for (int r = 0; r < px; r++)
-    for (int cbyte = 0; cbyte < stride; cbyte++) {
-      uint8_t v = pgm_read_byte(g + r * stride + cbyte);
-      if (!v) continue;
-      for (int bit = 0; bit < 8; bit++)
-        if (v & (0x80 >> bit)) {
-          int xx = cbyte * 8 + bit;
-          if (xx < px) setPx(x0 + xx, y0 + r, CB);
-        }
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; x += 8) {
+      uint8_t v = *bits++;
+      for (int b = 0; v && x + b < w; ++b, v <<= 1)
+        if (v & 0x80) setPx(x0 + x + b, y0 + y, CB);
     }
 }
 
-// --------------------------------------------------------------------------
-
+// Rendered only by appTask. Decode one original mask at a time, at most 6554 B.
+void pasteIcon(const char* name, int cx, int cy, int size)
+{
+  const bool big = size > 100;
+  const int px = big ? 226 : 66;
+  const size_t bytes = px * ((px + 7) / 8);
+  const auto* offsets = big ? icon226Offsets : icon66Offsets;
+  const auto* data = big ? icon226Data : icon66Data;
+  for (size_t i = 0; i < sizeof(iconNames) / sizeof(iconNames[0]); ++i) {
+    if (strcmp(name, iconNames[i])) continue;
+    auto* mask = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (mask && tinfl_decompress_mem_to_mem(mask, bytes, data + offsets[i],
+                                            offsets[i + 1] - offsets[i], 0) == bytes)
+      inkMask(mask, px, px, cx - px / 2, cy - px / 2);
+    else Serial.println("weather: icon decode failed");
+    heap_caps_free(mask);
+    return;
+  }
+}
 
 // ---------------------------------------------------------------- text (FreeType)
 // 字号只保留 8 档：14 / 16 / 20 / 22 / 30 / 48 / 122 / 232，正文用思源黑体（SD 卡上 Regular+Bold 两份）。

@@ -19,6 +19,10 @@ struct SerialCommands {
     if (!invalid) {
       if (!strcmp(line, "RESET")) {
         if (terminated) { armed = true; armedAt = now; emit('?',0,0,0); }
+      } else if (terminated && !strcmp(line, "WIFI SETUP")) {
+        emit('W',0,0,0);
+      } else if (terminated && !strcmp(line, "WIFI STOP")) {
+        emit('X',0,0,0);
       } else if (!strcmp(line, "CONFIRM RESET")) {
         if (terminated && confirm) emit('!',0,0,0);
       } else {

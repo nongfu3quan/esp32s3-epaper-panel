@@ -14,7 +14,8 @@ const base='http://127.0.0.1:18753';
 const start=Date.now();
 const list=['山间晨雾','北方的湖','黄昏','远山','日出','雨后','长风','天空','秋天','松林','海面','山谷'];
 const names=Array.from({length:26},(_,i)=>(i+1).toString().padStart(2,'0')+'_'+list[i%list.length]+'.bmp');
-const data={mode:1,page:7,cur:names[0],fix:'',turn:200,ieve:300,rev:9,gver:0,led:'auto',bright:55,
+let wifiReady=0;
+const data={firmware:'模拟设备',mode:1,page:7,cur:names[0],fix:'',turn:200,ieve:300,rev:9,gver:0,led:'auto',bright:55,
   rssi:-42,pm:63,seq:'0,1,2,3,4,5',ssid:'Studio Wi-Fi',city:'秦皇岛',pay:15,cdn:'旅行',cdd:'2028-05-01',
   ip:'192.168.1.75',free:155172,sdu:131203072,sdt:31260147712,live:false,pending:false,fl:0,save:1};
 let change=null,seen=Date.now()-55000;
@@ -52,7 +53,10 @@ const server=createServer(async(req,res)=>{
   const json=v=>send('application/json',JSON.stringify(v));
   const ok=()=>send('text/plain; charset=utf-8','已提交');
   if(req.headers.host!==new URL(base).host)return send('text/plain','Bad host',400);
-  if(path==='/')return send('text/html; charset=utf-8',gzipSync(page()),200,{'Content-Encoding':'gzip'});
+  if(path==='/'||path==='/setup'){
+    const html=page().replace('选择 2.4 GHz 网络。','本机模拟，请勿输入真实密码。选择 2.4 GHz 网络。');
+    return send('text/html; charset=utf-8',gzipSync(html),200,{'Content-Encoding':'gzip'});
+  }
   if(path==='/api/ref')return json({ref,shadow:1.2,mode:2,pm:0});
   if(path==='/api/photo'&&req.method==='GET'){
     const name=field('name');
@@ -81,6 +85,18 @@ const server=createServer(async(req,res)=>{
     {n:'/config.json',s:340},{n:'/fonts',s:48777516,c:3},{n:'/img',s:names.length*385078,c:names.length},
     {n:'/quotes',c:7,s:12366},{n:'/boot.log',s:127421}]});
   if(path==='/api/wifi/scan')return json([{ssid:'Studio Wi-Fi',rssi:-42,enc:1},{ssid:'Visitor',rssi:-65,enc:0}]);
+  if(path==='/api/wifi/status'){
+    if(!wifiReady)return json({step:'idle'});
+    if(Date.now()<wifiReady)return json({step:'checking'});
+    if(Date.now()<wifiReady+15000)return json({step:'connected',ip:data.ip});
+    wifiReady=0;
+    return json({step:'idle'});
+  }
+  if(path==='/api/wifi/connect'&&req.method==='POST'){
+    req.resume(); // No real credentials are needed or stored.
+    wifiReady=Date.now()+1800;
+    return ok();
+  }
   if(path==='/api/put'||path==='/api/photo'){
     const edit=path==='/api/photo';
     let name=req.headers['x-name'];
@@ -112,7 +128,7 @@ const server=createServer(async(req,res)=>{
   else if(path==='/api/market')data.live=field('live')==='1';
   else if(path==='/api/led'){if(field('color'))data.led=field('color');else data.bright=Number(field('bright'))}
   else if(path==='/api/refresh')queue('',data.page);
-  else if(!['/api/log/clear','/api/quote/clear','/api/wifi/connect'].includes(path))return send('text/plain','unknown endpoint',404);
+  else if(!['/api/log/clear','/api/quote/clear'].includes(path))return send('text/plain','unknown endpoint',404);
   ok();
 });
 server.listen(18753,'127.0.0.1',()=>console.log('Local simulation '+base+' — Ctrl+C to stop.'));

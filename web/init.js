@@ -47,8 +47,7 @@ function bindAll() {
   click('pinCurrent',()=>fixPhoto(ui.state?.cur));
   click('editCurrent',()=>{
     if(!ui.state?.cur||$('editCurrent').disabled)return;
-    ivOpen(ui.state.cur);
-    editStoredPhoto();
+    editStoredPhoto(true);
   });
   click('mb-frame',()=>setMode(1));
   click('mb-info',()=>setMode(0));
@@ -81,7 +80,7 @@ function bindAll() {
   on('ivprev','click',()=>ivStep(-1));
   on('ivnext','click',()=>ivStep(1));
   click('ivdel',deletePhoto);
-  click('ivedit',editStoredPhoto);
+  click('ivedit',()=>editStoredPhoto());
   click('ivfix',()=>fixPhoto(library.view));
   click('ivpush',ivPush);
   on('imgv','close',()=>{
@@ -114,9 +113,6 @@ function bindAll() {
   // 设备
   click('reloadDevice',()=>{poll();fsLoad()});
   on('bright','input',setBright);
-  click('scan',scan);
-  click('wifiSave',wifi);
-  click('showPass',togglePass);
   click('fsReload',()=>fsLoad());
   click('logClear',logClear);
   // 通用
@@ -129,9 +125,6 @@ function bindAll() {
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)d.close();
   });
   click('zimg',()=>$('zoom').close());
-  on('wifiDetails','toggle',()=>{
-    if(!$('wifiDetails').open&&$('pw').type==='text')togglePass();
-  });
   bindUpload();
   window.addEventListener('hashchange',route);
   for(const link of all('nav a'))link.addEventListener('click',()=>{
@@ -145,6 +138,27 @@ function bindAll() {
 }
 function boot() {
   initTheme();
+  click('scan',scan);
+  on('wifiForm','submit',e=>{e.preventDefault();wifi()});
+  click('showPass',togglePass);
+  on('wifiDetails','toggle',()=>{
+    if(!$('wifiDetails').open&&$('pw').type==='text')togglePass();
+  });
+  if(pairing){
+    // No normal state polls, photo requests or upload handlers on the hotspot.
+    document.title='墨屏 · 连接 Wi-Fi';
+    document.body.classList.add('pairing');
+    const brand=document.querySelector('.brand');
+    brand.removeAttribute('href');
+    $('wireless').prepend(element('h1','','连接 Wi-Fi'));
+    $('pair').append(brand,$('wireless'));
+    show('pair',true);show('pairIntro',true);
+    $('wifiDetails').open=true;
+    // A phone may reopen the captive tab when the radio changes channels.
+    wifiBusy(true);
+    wifiStatus(Date.now(),true);
+    return;
+  }
   buildControls();
   for(const el of all('.slow'))el.disabled=true;
   updateDraftButtons();

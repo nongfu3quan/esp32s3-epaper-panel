@@ -299,12 +299,15 @@ function ivOpen(name) {
     }
   },220);
 }
-async function editStoredPhoto() {
-  const name=library.view,token=library.detail;
-  const active=()=>$('imgv').open&&library.view===name&&library.detail===token;
+async function editStoredPhoto(home=false) {
+  const name=home?ui.state?.cur:library.view,token=library.detail,rev=ui.state?.rev;
+  const active=()=>library.detail===token&&(home
+    ? ui.tab==='home'&&ui.state?.cur===name&&ui.state?.rev===rev
+    : $('imgv').open&&library.view===name);
   if(!name||!active()||library.readingPhoto||iBusy||cropItem||ui.offline)return;
   library.readingPhoto=true;
-  detailLabels();
+  if(home){$('editCurrent').disabled=true;text('editLabel','读取中')}
+  else detailLabels();
   try {
     if(!REF)refLoad();
     const {file,tag}=await request('/api/photo?name='+encode(name),{photo:true},30000);
@@ -320,7 +323,12 @@ async function editStoredPhoto() {
     if(active())toast(e.status===404?'照片已不存在，请刷新图库':
       e.status===422?'照片格式或大小不支持编辑':'无法读取原图，'+e.message);
   } finally {
-    if(active()){library.readingPhoto=false;detailLabels()}
+    if(library.detail===token){
+      library.readingPhoto=false;
+      if(home)drawTimer();
+      else if(active())detailLabels();
+    }
+    if(home)text('editLabel','编辑');
   }
 }
 

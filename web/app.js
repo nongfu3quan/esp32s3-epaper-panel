@@ -25,7 +25,7 @@ function theme(dark) {
   document.documentElement?.classList.toggle('dark',dark);
   pressed($('theme'),dark);
   $('theme').title=dark?'切换到浅色模式':'切换到深色模式';
-  $('themeColor').setAttribute('content',dark?'#101918':'#f2f5f2');
+  $('themeColor').setAttribute('content',dark?'#13151f':'#f6f7fb');
 }
 function initTheme() {
   let dark=!!window.matchMedia?.('(prefers-color-scheme: dark)').matches;
@@ -115,7 +115,9 @@ function valid(id) {
 function progress(id,n,waiting=false) {
   const meter=$(id);
   meter.classList.toggle('indeterminate',waiting);
-  meter.firstElementChild.style.width=Math.max(0,Math.min(100,n*100))+'%';
+  const value=Math.max(0,Math.min(100,n*100))+'%';
+  if(id==='meter')meter.style.setProperty('--pct',value);
+  else meter.firstElementChild.style.width=value;
 }
 
 async function request(url,options={},timeout=12000) {
@@ -320,6 +322,7 @@ function route() {
     $('pane-gallery').classList.remove('dragging');
     if(iBusy)castUpload=false;
   }
+  if(ui.tab!==tab&&library.readingPhoto)releaseDetail();
   ui.tab=tab;
   for(const d of all('dialog[open]'))if(!(d.id==='crop'&&iBusy))d.close();
   for(const v of all('.view')) v.hidden=v.id!=='pane-'+tab;
@@ -564,7 +567,8 @@ function renderDevice(s) {
   const cards=$('cards');
   const entries=[
     ['显示屏','7.5″ · 800 × 480'],['控制器','ESP32-S3'],['局域网地址',s.ip],
-    ['显示模式',MODES[s.mode]],['连续运行',uptime(s.up)],['空闲内存',size(s.free)]
+    ['固件标识',s.firmware?.slice(0,12)||'—'],['显示模式',MODES[s.mode]],
+    ['连续运行',uptime(s.up)],['空闲内存',size(s.free)]
   ];
   if(!cards.childElementCount)for(const [name] of entries) {
     const row=element('div');row.append(element('dt','',name),element('dd'));cards.append(row);
@@ -613,27 +617,82 @@ async function fsLoad(attempt=0) {
 }
 async function scan() {
   const nets=$('nets');
+  if($('scan').disabled||wifiWaiting)return;
   $('scan').disabled=true;text('nets','正在扫描 2.4 GHz 网络…');
   try {
     const a=await request('/api/wifi/scan',{},20000);
     text('nets',a.length?'':'没有扫描到 Wi-Fi，可以手动填写名称');
+    const seen=new Set();
     for(const n of a.sort((a,b)=>b.rssi-a.rssi)) {
+      if(!n.ssid||seen.has(n.ssid))continue;
+      seen.add(n.ssid);
       const row=button('','',()=>{$('ssid').value=n.ssid;$('pw').value='';$('pw').focus()});
       row.append(element('span','ell',n.ssid),element('small','',n.rssi+' dBm · '+(n.enc?'加密':'开放')));
+      row.disabled=wifiWaiting;
       nets.append(row);
     }
   }catch(e){text('nets',e.message)}
-  finally{$('scan').disabled=false}
+  finally{$('scan').disabled=wifiWaiting}
+}
+const pairing=location.pathname==='/setup';
+let wifiWaiting=false;
+function wifiBusy(value) {
+  wifiWaiting=value;
+  for(const id of ['wifiSave','scan','ssid','pw'])$(id).disabled=value;
+  for(const b of all('#nets button'))b.disabled=value;
+  text('wifiSave',value?'正在试连…':'试连并保存');
+}
+function wifiNote(message,failed=false) {
+  show('wifiResult',true);
+  $('wifiResult').classList.toggle('danger',failed);
+  text('wifiResult',message);
+}
+async function wifiStatus(start,initial=false) {
+  if(!wifiWaiting)return;
+  let result;
+  try{result=await request('/api/wifi/status',{},3500)}catch{}
+  if(initial&&(!result||result.step==='idle')){
+    wifiBusy(false);
+    scan();
+    return;
+  }
+  if(result?.step==='connected'&&result.ip&&result.ip!=='0.0.0.0') {
+    wifiBusy(false);
+    wifiNote('已连接。请让手机加入同一网络，打开 http://'+result.ip+'/ 继续操作。');
+    $('wifiDetails').open=false;
+    if(pairing)show('pairIntro',false);
+    return;
+  }
+  if(result?.step==='failed')wifiNote('未连上网络。请核对网络名称和密码，原配置已保留。',true);
+  else if(result?.step==='storage')wifiNote('已连上网络，但 SD 卡未能保存设置。请检查卡后重试。',true);
+  else if(result?.step==='idle')wifiNote('当前网络设置未改变。');
+  else if(Date.now()-start<45000){
+    if(initial)wifiNote('正在试连，请保持连接。');
+    setTimeout(()=>wifiStatus(start),1300);
+    return;
+  }
+  else wifiNote('暂时无法确认结果。请查看墨屏，成功后用屏幕上的地址打开控制台。若热点已关闭且仍未联网，请重启墨屏重新配网。',true);
+  wifiBusy(false);
+  if(initial)scan();
 }
 async function wifi() {
+  if(wifiWaiting||$('wifiSave').disabled)return;
   const ssid=$('ssid').value,pass=$('pw').value;
-  if(!ssid||bytes(ssid)>32||bytes(pass)>63){toast('网络名限 1 至 32 字节，密码最多 63 字节');return}
-  if(!await ask('更换 Wi-Fi 并重启？','设备将连接“'+ssid+'”。请核对密码，若无法联网，可能需要取出 SD 卡修改配置。','保存并重启'))return;
-  $('wifiSave').disabled=true;
-  const ok=await act('/api/wifi/connect','配网已提交，更改保存后设备将重启',{method:'POST',body:new URLSearchParams({ssid,pass})});
-  if(ok){
-    $('pw').value='';$('pw').type='password';pressed($('showPass'),false);
-    $('showPass').setAttribute('aria-label','显示密码');$('wifiDetails').open=false;
+  if(!ssid||bytes(ssid)>32||bytes(pass)>63||ssid.includes('\0')||pass.includes('\0')){
+    wifiNote('网络名限 1 至 32 字节，密码最多 63 字节。',true);return;
   }
-  $('wifiSave').disabled=false;
+  if(!pairing&&!await ask('更换 Wi-Fi？','将试连“'+ssid+'”。成功后会保存并重启，失败会恢复原网络。请在墨屏上查看新地址。','试连并保存'))return;
+  wifiBusy(true);
+  wifiNote('正在试连，请保持连接。网络切换时可能会短暂断开。');
+  try{
+    await request('/api/wifi/connect',{method:'POST',headers:{'X-Ink-Setup':'1'},
+      body:new URLSearchParams({ssid,pass}),message:true});
+    $('pw').value='';
+    if($('pw').type==='text')togglePass();
+    const start=Date.now();
+    setTimeout(()=>wifiStatus(start),1000);
+  }catch(e){
+    wifiNote(e.message,true);
+    wifiBusy(false);
+  }
 }

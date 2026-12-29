@@ -77,25 +77,10 @@ static uint32_t blackPixels()
 
 // 首屏文字是烤进固件的一张小位图（bootmsg.h，微软雅黑 30 px），
 // 不经过 SD 也不经过 FreeType：卡没插、字库没开，这句“正在连接网络”照样出。
-static void bootMsg(int cx, int topY)
-{
-  int x0 = cx - BOOT_MSG_W / 2;
-  for (int r = 0; r < BOOT_MSG_H; r++)
-    for (int cb = 0; cb < BOOT_MSG_RB; cb++) {
-      uint8_t v = pgm_read_byte(&BOOT_MSG_BM[r * BOOT_MSG_RB + cb]);
-      if (!v) continue;
-      for (int b = 0; b < 8; b++)
-        if (v & (0x80 >> b)) {
-          int xx = cb * 8 + b;
-          if (xx < BOOT_MSG_W) setPx(x0 + xx, topY + r, CB);
-        }
-    }
-}
-
 static void splash()
 {
   canvasClear(CW);
-  bootMsg(400, 200);
+  inkMask(BOOT_MSG_BM, BOOT_MSG_W, BOOT_MSG_H, 400 - BOOT_MSG_W / 2, 200);
   Serial.printf("splash ink=%lu %dx%d\n", (unsigned long)blackPixels(), BOOT_MSG_W, BOOT_MSG_H);
   panelShowBW();
 }
@@ -112,6 +97,8 @@ static void serialCommand(char c, int v, int g, int b)
       Serial.flush();
       ESP.restart();
       break;
+    case 'W': if (!setupActive) setupRequested = true; break;
+    case 'X': setupStop = true; setupRequested = false; break;
     case 'n': case 'N': gCmd.askRedraw(); break;
     case 'p': if (v >= 1 && v <= PAGE_COUNT) gCmd.askJump(v); break;
     case 'b': case 'B': sdDumpLog(); break;
@@ -154,7 +141,7 @@ static void pollSerial()
   commands.idle(millis(), serialCommand);
 }
 
-// 两次联网尝试（各 6 s 上限）；都失败就退到卡上上次成功的快照，别把首屏拖成 30 s。
+// 最多两次尝试，失败时回退到卡上的天气快照。
 // 返回 true 表示拿到的是联网新数据，false 表示只有旧快照（下一次进天气页还要再试）。
 static bool fetchWeatherRetry()
 {
@@ -277,7 +264,10 @@ static void showImageOnce(const char* once)
   beat();
 }
 
+static void wifiShowAddress(bool restart);
 #include "web75.h"   // 网页控制台（放在 page / gReadyPage 之后，才能看到它们）
+
+#include "provision75.h"
 
 static bool wasOnline = false, hadClock = false;
 
@@ -287,6 +277,7 @@ static inline void svcTick()
   beat();                // 喂看门狗
   pollSerial();
   webApplyPending();
+  wifiPortalTick();
   static uint32_t lastRetry = 0;
   const bool online = WiFi.status() == WL_CONNECTED;
   const bool synced = time(nullptr) >= CLOCK_MIN_TIME;
@@ -303,7 +294,7 @@ static inline void svcTick()
     dropPrefetch();
     if (gPageVis != PAGE_IMG) gCmd.askRedraw();
   }
-  if (!online && uint32_t(millis() - lastRetry) >= 30000U) {
+  if (!online && wifiConfigured() && uint32_t(millis() - lastRetry) >= 30000U) {
     lastRetry = millis();
     WiFi.reconnect();
   }
@@ -464,17 +455,16 @@ void setup()
 
   panelBegin();
   // 先把 WiFi 拉起来再全刷：26 s 三色全刷期间射频在后台关联，全刷完通常已连上
-  WiFi.setAutoReconnect(true);
   wifiKick();
   canvasClear(CW);
   // 相框的第一张图本身要三色全刷，省去前面的重复全刷和联网提示。
-  if (modeInfo()) {
+  if (modeInfo() || !wifiConfigured()) {
     panelShowColor();
-    splash();
+    if (wifiConfigured()) splash();
   }
 
   ledConnecting();                  // 蓝：正在连 WiFi
-  wasOnline = wifiWait(modeFrame() ? 5 : 25);
+  wasOnline = wifiConfigured() && wifiWait(modeFrame() ? 5 : 25);
   if (!wasOnline) Serial.println("offline: using SD cache, retrying WiFi in background");
   // 只发起 SNTP，不阻塞等待；校时完成后 svcTick 的 recovered 分支会自动重画
   clockSync();
@@ -549,6 +539,9 @@ static void appLoop()
   time_t stamp = time(nullptr);
   localtime_r(&stamp, &e.now);
   if (!pre) {
+    // SNTP may finish during the first request. The live weather page already
+    // uses this time. Leave the recovery redraw enabled for undated/cached data.
+    if (page == 0 && wxFresh && validClock(e.now)) hadClock = true;
     drawPage(e);
     gClockMin = e.now.tm_hour * 60 + e.now.tm_min;
   } else paintClock(e.now);
@@ -631,7 +624,10 @@ static void ftBootTask(void*)
 // 渲染跑在自己的任务里：CFF 光栅化比 TrueType 吃栈，默认 8 KB 的 loopTask 会踩栈保护
 static void appTask(void*)
 {
-  for (;;) appLoop();
+  for (;;) {
+    wifiPortalTick();
+    appLoop();
+  }
 }
 
 void loop()

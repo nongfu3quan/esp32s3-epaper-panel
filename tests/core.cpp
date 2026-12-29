@@ -528,6 +528,11 @@ static void serialTests() {
   send("CONFIRM RESET\nL255,3,10\nL0,0\nT65536\np4",21);
   cmds.idle(500,emit);
   assert(actions=="??n?!Lp");
+  send("w\nw\r\nW\nX\nWIFI SETUP!\nWIFI SETUP",501);
+  cmds.idle(1100,emit);
+  assert(actions=="??n?!Lp");
+  send("\nWIFI STOP\r\n",1101);
+  assert(actions=="??n?!LpWX");
   std::cout<<"PASS: serial reset requires two complete commands, expires and cancels safely\n";
 }
 

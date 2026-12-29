@@ -44,13 +44,14 @@ static Cfg webReadCfg(char* current = nullptr)
   return snapshot;
 }
 
-static void enqueueCommand(const WebCommand& cmd, const char* message)
+static bool enqueueCommand(const WebCommand& cmd, const char* message)
 {
   if (!webCommands || xQueueSend(webCommands, &cmd, 0) != pdTRUE) {
     web.send(503, "text/plain; charset=utf-8", "设备忙，命令未提交");
-    return;
+    return false;
   }
   web.send(200, "text/plain; charset=utf-8", message);
+  return true;
 }
 
 static void sendJson(const JsonDocument& doc)
@@ -180,6 +181,7 @@ static void handleState()
   doc["left"] = drawing ? 0U : remainingSeconds(millis(), start, hold);
   doc["stage"] = drawing ? (int)gPhotoStep.load() : 0;
   doc["nlv"] = IMG_NLV;
+  doc["firmware"] = ESP.getSketchMD5();  // Arduino caches the running app's file ID
   doc["live"] = gForceLive.load();
   char color[16] = "auto";
   if (gLedManual) snprintf(color, sizeof(color), "%u,%u,%u", gLedR, gLedG, gLedB);
@@ -716,7 +718,8 @@ static void handleRef()
 // ---------------------------------------------------------------- WiFi
 static void handleWifiScan()
 {
-  int n = WiFi.scanNetworks(false, true);
+  if (wifiStep == WifiStep::Checking) { web.send(503); return; }
+  int n = WiFi.scanNetworks(false, true, false, 170);
   JsonDocument doc;
   JsonArray results = doc.to<JsonArray>();
   for (int i = 0; i < n && results.size() < 25; ++i) {
@@ -733,14 +736,27 @@ static void handleWifiScan()
 
 static void handleWifiConnect()
 {
+  if (setupActive && web.header("X-Ink-Setup") != "1") { web.send(403); return; }
   String ssid = web.arg("ssid"), pass = web.arg("pass");
-  if (!ssid.length() || ssid.length() >= sizeof(Cfg::ssid) || pass.length() >= sizeof(Cfg::pass)) {
+  if (!ssid.length() || ssid.length() >= sizeof(Cfg::ssid) || pass.length() >= sizeof(Cfg::pass) ||
+      ssid.length() != strlen(ssid.c_str()) || pass.length() != strlen(pass.c_str())) {
     web.send(400, "text/plain", "ssid 1..32 bytes, pass <=63 bytes"); return;
   }
+  if (!wifiClaim(WifiStep::Checking)) { web.send(503); return; }
   WebCommand cmd{Action::Wifi};
   ssid.toCharArray(cmd.text, sizeof(cmd.text));
   pass.toCharArray(cmd.extra, sizeof(cmd.extra));
-  enqueueCommand(cmd, "配网已提交，更改成功保存后会自动重启");
+  if (!enqueueCommand(cmd, "正在试连，成功后保存")) wifiStep = WifiStep::Idle;
+}
+
+static void handleWifiStatus()
+{
+  JsonDocument doc;
+  const auto step = wifiStep.load();
+  const char* names[] = {"idle", "checking", "failed", "storage", "connected", "checking"};
+  doc["step"] = names[unsigned(step)];
+  if (step == WifiStep::Connected) doc["ip"] = WiFi.localIP().toString();
+  sendJson(doc);
 }
 
 // 仅 appTask 修改 cfg、页面和时钟。批量处理时只写一次卡，I/O 期间新到的消息留到下一次。
@@ -783,10 +799,12 @@ static void webApplyPending()
         if (c.apply && modeInfo()) gCmd.askJump(4);
         break;
       case Action::Wifi:
+        if (!wifiTry(c.text, c.extra)) break;
         copyUtf8(cfg.ssid, sizeof(cfg.ssid), c.text);
         copyUtf8(cfg.pass, sizeof(cfg.pass), c.extra);
         wifi = strcmp(cfg.ssid, before.ssid) || strcmp(cfg.pass, before.pass);
         save |= wifi;
+        if (!wifi) wifiStep = setupActive ? WifiStep::Connected : WifiStep::Idle;
         break;
       case Action::Turn:
         cfg.turn = c.value;
@@ -856,12 +874,17 @@ static void webApplyPending()
     if (wifi) {
       memcpy(cfg.ssid, before.ssid, sizeof(cfg.ssid));
       memcpy(cfg.pass, before.pass, sizeof(cfg.pass));
+      wifiRestore(WifiStep::Storage);
     }
   }
   if (save || geoFailed) webSaveState = !saved ? -1 : geoFailed ? -2 : 1;
   webPublishCfg();
   webApplying = false;
-  if (wifi && saved) { delay(1000); ESP.restart(); }
+  if (wifi && saved) {
+    wifiStep = WifiStep::Connected;
+    wifiShowAddress(true);
+    ESP.restart();
+  }
 }
 
 static void handlePage()
@@ -931,6 +954,26 @@ static void handleRoot()
   web.send_P(200, "text/html; charset=utf-8", (PGM_P)WEB_HTML_GZ, sizeof(WEB_HTML_GZ));
 }
 
+// Match hotspot traffic before registering any SD, photo or upload handlers.
+// A post-parse middleware would be too late for the streaming upload callback.
+class SetupRoute final : public RequestHandler {
+public:
+  bool canHandle(WebServer& server, HTTPMethod, const String&) override {
+    return setupActive && server.client().localIP() == WiFi.softAPIP();
+  }
+  bool handle(WebServer& server, HTTPMethod method, const String& uri) override {
+    if (method != HTTP_GET || uri.startsWith("/api/")) server.send(403);
+    else if (uri == "/setup" && (server.hostHeader() == WiFi.softAPIP().toString() ||
+                                 server.hostHeader() == WiFi.softAPIP().toString() + ":80")) handleRoot();
+    else {
+      server.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/setup");
+      server.sendHeader("Cache-Control", "no-store");
+      server.send(302);
+    }
+    return true;
+  }
+};
+
 static void webBegin()
 {
   webCommands = xQueueCreate(12, sizeof(WebCommand));
@@ -940,8 +983,12 @@ static void webBegin()
   gShotFile = (uint8_t*)heap_caps_malloc(SNAP_MAX, MALLOC_CAP_SPIRAM);
   webDiskStats();
   gSdStatAt = millis();
-  static const char* upKeys[] = {"X-Name", "X-Create-Only", "If-Match"};
-  web.collectHeaders(upKeys, 3);
+  static const char* upKeys[] = {"X-Name", "X-Create-Only", "If-Match", "X-Ink-Setup"};
+  web.collectHeaders(upKeys, sizeof(upKeys) / sizeof(upKeys[0]));
+  web.on("/api/wifi/status", HTTP_GET, handleWifiStatus);
+  web.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
+  web.on("/api/wifi/connect", HTTP_POST, handleWifiConnect);
+  web.addHandler(new SetupRoute());
   web.on("/", handleRoot);
   web.on("/api/state", handleState);
   web.on("/api/shot", handleShot);
@@ -953,8 +1000,6 @@ static void webBegin()
   web.on("/api/led", handleLed);
   web.on("/api/city", handleCity);
   web.on("/api/cd", handleCd);
-  web.on("/api/wifi/scan", handleWifiScan);
-  web.on("/api/wifi/connect", HTTP_POST, handleWifiConnect);
   web.on("/api/fs", handleFs);
   web.on("/api/img", handleImgList);
   web.on("/api/del", handleImgDel);

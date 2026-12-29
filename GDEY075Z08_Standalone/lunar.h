@@ -1,4 +1,7 @@
-// Lunar helpers, table-driven: no cnlunar on the MCU, ~13 KB of flash instead.
+// Month starts and dated events cover all days in the original 2024-2035 table.
+#include <algorithm>
+#include <iterator>
+#include <stdio.h>
 #pragma once
 #include "lunar_tab.h"
 
@@ -9,20 +12,25 @@ static const char* const WEEK_CN[7] = {"日", "一", "二", "三", "四", "五",
 #include "calendar75.h"
 
 struct LunarDay {
-  int idx;
-  uint8_t lm, ld, leap, term;
+  uint8_t lm, ld, leap, term, fest;
 };
 
 static bool lunarAt(int y, int m, int d, LunarDay& L)
 {
   int32_t n = daysFromCivil(y, m, d) - daysFromCivil(LUNAR_Y0, LUNAR_M0, LUNAR_D0);
   if (n < 0 || n >= (int32_t)LUNAR_DAYS) return false;
-  uint16_t v = pgm_read_word(&LUNAR_TAB[n]);
-  L.idx = (int)n;
+  // The first entry covers day zero, so there is always a preceding month.
+  const auto& start = *std::prev(std::upper_bound(std::begin(lunarMonths), std::end(lunarMonths), n,
+    [](int day, const LunarMonth& row) { return day < row.index; }));
+  const uint16_t v = start.code + 2 * (n - start.index);
   L.leap = v & 1;
   L.ld = (v >> 1) & 0x3F;
   L.lm = (v >> 7) & 0x1F;
-  L.term = pgm_read_byte(&TERM_TAB[n]);
+  const auto* event = std::lower_bound(std::begin(lunarEvents), std::end(lunarEvents), n,
+    [](const LunarEvent& row, int day) { return row.index < day; });
+  const bool found = event != std::end(lunarEvents) && event->index == n;
+  L.term = found ? event->term : 0;
+  L.fest = found ? event->fest : 0;
   return true;
 }
 

@@ -189,6 +189,7 @@ const refs=lev.match(new RegExp((mode===2?'IMG_REF_MEAS':'IMG_REF')+'\\[\\d+\\] 
 const bands=lev.match(/IMG_ROW_F\[24\]\[86\] = \{([^]*?)\};/)[1].match(/\d+/g)
   .map(v=>Number(v).toString(16).padStart(2,'0')).join('');
 const calibration={ref:refs,shadow:1,mode:2,pm:0,bands,black:18,white:169,gray:refs.map(v=>Math.round(v*255))};
+let wifiReply={step:'idle'};
 const requests=[];const thumbSet=new Set();const thumbsOf=()=>thumbSet.size;
 let failNext=false,galleryBusy=false,galleryFault='',conflict=false;
 const savedTag='"'+'f'.repeat(32)+'"';
@@ -207,6 +208,8 @@ class FakeImage extends Node{
 async function fetch(url,opts){
   requests.push({url,opts});
   if(failNext){failNext=false;return new Response('SD busy',{status:503})}
+  if(url==='/api/wifi/status')return Response.json(wifiReply);
+  if(url==='/api/wifi/scan')return Response.json([]);
   if(url==='/api/ref')return Response.json(calibration);
   if(url.startsWith('/api/photo?name='))return new Response(new Uint8Array(385078),{
     status:200,headers:missingTag?{}:{ETag:savedTag,'Content-Type':'image/bmp'}
@@ -358,7 +361,42 @@ const wifi=requests.at(-1);
 assert.equal(wifi.url,'/api/wifi/connect');
 assert.equal(wifi.opts.method,'POST');
 assert.equal(wifi.opts.body.get('pass'),'a +#&?@=b');
+assert.equal(wifi.opts.headers['X-Ink-Setup'],'1');
 assert.equal(el('pw').value,'');
+assert(el('wifiSave').disabled);
+wifiReply={step:'checking'};
+await ctx.wifiStatus(Date.now(),true);
+assert.match(el('wifiResult').textContent,/正在试连/);
+wifiReply={step:'failed'};
+await ctx.wifiStatus(Date.now());
+assert.match(el('wifiResult').textContent,/原配置已保留/);
+assert(!el('wifiSave').disabled && !el('scan').disabled);
+ctx.wifiBusy(true);
+wifiReply={step:'storage'};
+await ctx.wifiStatus(Date.now());
+assert.match(el('wifiResult').textContent,/SD 卡/);
+assert(!el('pw').disabled);
+el('wifiDetails').open=true;
+ctx.wifiBusy(true);
+wifiReply={step:'connected',ip:'192.168.1.75'};
+const scansBefore=requests.filter(r=>r.url==='/api/wifi/scan').length;
+await ctx.wifiStatus(Date.now(),true);
+assert(el('wifiResult').textContent.includes('http://192.168.1.75/'));
+assert(!el('wifiDetails').open && !el('wifiSave').disabled);
+assert.equal(requests.filter(r=>r.url==='/api/wifi/scan').length,scansBefore);
+ctx.wifiBusy(true);
+wifiReply={step:'connected',ip:'0.0.0.0'};
+await ctx.wifiStatus(Date.now()-46000);
+assert(!el('wifiResult').textContent.includes('0.0.0.0'));
+assert(!el('wifiSave').disabled);
+ctx.wifiBusy(true);
+wifiReply={step:'idle'};
+await ctx.wifiStatus(Date.now(),true);await flush();
+assert.equal(requests.at(-1).url,'/api/wifi/scan');
+assert(!el('scan').disabled);
+ctx.renderDevice({...state,firmware:'0123456789abcdef0123456789abcdef'});
+assert(el('cards').children.some(row=>row.lastElementChild.textContent==='0123456789ab'));
+console.log('PASS: 配网状态恢复、失败解锁、重新扫描、已连接地址和固件标识');
 failNext=true;
 assert.equal(await ctx.act('/api/fix?name=0','ok'),false);
 assert.match(el('msg').textContent,/设备正忙/);

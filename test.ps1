@@ -37,13 +37,21 @@ try {
     }
     Set-Content -LiteralPath '.test/commands.inc' -Encoding UTF8 -Value $commands
     Set-Content -LiteralPath '.test/scheduler.inc' -Encoding UTF8 -Value $dispatch
-    & g++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -IGDEY075Z08_Standalone -I.test tests/schedule.cpp -o .test/schedule.exe
+    # Test the real connection and timeout paths against a fake radio and clock.
+    $wifi = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/wifi75.h'))
+    $portal = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/provision75.h'))
+    Set-Content -LiteralPath '.test/wifi.inc' -Encoding UTF8 -Value $wifi.Substring($wifi.IndexOf('enum class WifiStep'))
+    Set-Content -LiteralPath '.test/portal.inc' -Encoding UTF8 -Value $portal.Substring($portal.IndexOf('static void wifiShowAddress('))
+    & g++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -finput-charset=UTF-8 -IGDEY075Z08_Standalone -I.test tests/schedule.cpp -o .test/schedule.exe
     if ($LASTEXITCODE -ne 0) { throw 'Scheduler compilation failed.' }
     & ./.test/schedule.exe
     if ($LASTEXITCODE -ne 0) { throw 'Scheduler tests failed.' }
     # Exercise market parsing and failure recovery against deterministic, offline data.
     $net = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/net75.h'))
     $ft = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GDEY075Z08_Standalone/ft75.cpp'))
+    $http = [regex]::Match($net, '(?ms)^static uint32_t gNetDeadline.*?^static bool httpGet\(.*?^}').Value
+    if (-not $http) { throw 'Missing network budget or HTTP request function.' }
+    Set-Content -LiteralPath '.test/http.inc' -Encoding UTF8 -Value $http
     $market = $net.Substring($net.IndexOf('enum { TS_IDX'))
     $font = [regex]::Match($ft, '(?ms)^bool ftReady\(\).*?^bool ftInit\(\).*?^}').Value
     $svc = [regex]::Match($ino, '(?ms)^static inline void svcTick\(\).*?^}').Value
@@ -55,6 +63,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Recovery test compilation failed.' }
     & ./.test/repair.exe
     if ($LASTEXITCODE -ne 0) { throw 'Recovery tests failed.' }
+    & g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -finput-charset=UTF-8 -IGDEY075Z08_Standalone tests/calendar.cpp -o .test/calendar.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Calendar compilation failed.' }
+    & node tests/assets.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Asset verification failed.' }
     & node tests/console.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Console tests failed.' }
     & node tests/check-sd.mjs
