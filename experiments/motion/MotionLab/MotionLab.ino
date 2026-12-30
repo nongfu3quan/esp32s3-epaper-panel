@@ -292,6 +292,7 @@ static bool init() {
   return oldBits && newBits && spi_bus_initialize(SPI2_HOST,&cfg,SPI_DMA_CH_AUTO)==ESP_OK && speed(10);
 }
 #include "film.h"
+#include "reel.h"
 } // namespace lab
 
 void setup() {
@@ -306,6 +307,7 @@ void setup() {
     if(Serial.available()) {
       String s=Serial.readStringUntil('\n');
       s.trim();
+      if(s=="REEL") {lab::playReel();return;}
       if(s=="VIDEO" || s=="DARK" || s=="DARK4") {
         lab::playFilm(s=="DARK4"?4:s=="DARK"?3:5);
         return;

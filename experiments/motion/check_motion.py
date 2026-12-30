@@ -8,6 +8,8 @@ dma = source[source.index("constexpr int chunk="):source.index("static void cmd(
 part=source[source.index('struct Test {'):source.index('static void run(')]
 film = (root / 'MotionLab/film.h').read_text(encoding='utf-8')
 film = film[film.index('static void filmPlan('):film.index('static void playFilm(')]
+reel = (root / 'MotionLab/reel.h').read_text(encoding='utf-8')
+reel = reel[:reel.index('static void runReel(')]
 src="""#include <cassert>
 #include <cstring>
 #include <cstdint>
@@ -23,8 +25,32 @@ static void sendBlock(const uint8_t *p,int n) {
   assert(n>0 && n<=4092);
   sent.insert(sent.end(),p,p+n);
 }
-"""+dma+part+film+r"""
+"""+dma+part+film+reel+r"""
 int main(){
+ static uint8_t raw[3456],canvas[plane];
+ std::vector<uint8_t> packed;
+ for(int i=0;i<3456;i++){
+   raw[i]=uint8_t(i);
+   packed.push_back(raw[i]);
+   if(!raw[i] || raw[i]==255)packed.push_back(0);
+ }
+ size_t pos=0;
+ uint8_t out[3456];
+ assert(unpackReel(packed.data(),packed.size(),pos,out));
+ assert(pos==packed.size() && !memcmp(raw,out,sizeof raw));
+ pos=0;
+ assert(!unpackReel(packed.data(),packed.size()-1,pos,out));
+ std::vector<uint8_t> overflow(28,255);
+ pos=0;
+ assert(!unpackReel(overflow.data(),overflow.size(),pos,out));
+ scaleReel(raw,canvas);
+ for(int y=0;y<480;y++)for(int x=0;x<800;x++){
+   int u=(x-80)*3/10;
+   bool ink=x>=80 && x<720 && (raw[y*3/10*24+u/8]&(128>>(u%8)));
+   assert(ink==bool(canvas[y*100+x/8]&(128>>(x%8))));
+ }
+ assert(reelSlot(41666)==0 && reelSlot(41667)==1 && reelSlot(225000000)==5400);
+ puts("PASS reel decode, bounds, scale and 24 Hz clock");
  static uint8_t lo[plane],hi[plane],image[plane],oldL[plane],oldH[plane];
  for (int i=0;i<plane;i++) {lo[i]=uint8_t(i);hi[i]=uint8_t(i>>8);}
  for(int limit: {3,2}) {
