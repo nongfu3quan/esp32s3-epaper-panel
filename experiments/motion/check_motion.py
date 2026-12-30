@@ -27,21 +27,24 @@ static void sendBlock(const uint8_t *p,int n) {
 int main(){
  static uint8_t lo[plane],hi[plane],image[plane],oldL[plane],oldH[plane];
  for (int i=0;i<plane;i++) {lo[i]=uint8_t(i);hi[i]=uint8_t(i>>8);}
+ for(int limit: {3,2}) {
+ if(limit==2) {memset(lo,0,plane);memset(hi,0,plane);}
  for(int t=0;t<12;t++) {
    for(int i=0;i<plane;i++) image[i]=uint8_t(i*37+t*11);
    memcpy(oldL,lo,plane); memcpy(oldH,hi,plane);
-   filmPlan(t<8?image:nullptr,lo,hi);
+   filmPlan(t<8?image:nullptr,lo,hi,limit==2);
    for(int i=0;i<plane;i++)for(int mask=1;mask<256;mask<<=1){
      int a=!!(oldL[i]&mask)+2*!!(oldH[i]&mask);
      int b=!!(lo[i]&mask)+2*!!(hi[i]&mask);
-     int target=t<8 && (image[i]&mask)?3:0;
+     int target=t<8 && (image[i]&mask)?limit:0;
      assert(!!(newBits[i]&mask)==(a<target));
      assert(!!(oldBits[i]&mask)==(a>target));
      assert(b==a+(a<target)-(a>target));
      if(t==11)assert(!b && !oldBits[i] && !newBits[i]);
    }
  }
- puts("PASS film masks and neutral cleanup");
+ }
+ puts("PASS film masks and neutral cleanup (2 and 3 steps)");
  for(int size: {1,9,42,3999,4000,4001,4320,48000}) {
    std::vector<uint8_t> src(size);
    for(int i=0;i<size;i++) src[i]=uint8_t(i);

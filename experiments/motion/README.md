@@ -50,6 +50,20 @@ python experiments/motion/film.py clip.mp4 --dark --silhouette --seconds 24 --po
 RESULT frames=72 us=24000423 late=0 busy=14619278 peak=204012 tx=2807096
 ```
 
+## 4 帧加深模式
+
+```powershell
+python experiments/motion/film.py clip.mp4 --dark4 --silhouette --seconds 24 --port COM5
+```
+
+`--dark4` 与 `--dark` 互斥。需要支持 `DARK4` 的实验固件。每秒 4 帧，最多 96 帧，继续使用 5 周期驱动，逐像素累计上限改为 2 次以缩短黑白反转时间。深色饱和度可能下降。去掉 `--silhouette` 可用有序抖动。
+
+实机播放 192×144 的无声素材，等比显示为 640×480，两侧各留 80 像素白边。SPI 20 MHz，每帧传输约 39 ms，触发到就绪约 203 ms，距离 250 ms 期限约剩 8 ms。计时没有测量光学响应。
+
+```text
+RESULT frames=96 us=24000375 late=0 busy=19489451 peak=203385 tx=3742820
+```
+
 ## 内置动画实测
 
 每组将 12 帧小球按 0～11、10～0 的顺序播放，共 23 帧。组间断电并用正常波形重写白底和编号。计时从该组快速模式初始化到最后一帧 BUSY 释放，包含传输与运算，不含组号、结束时的归零扫描、断电和清屏。[原始计时汇总](results.csv) 中，`tx_ms`、`busy_ms`、`plan_ms` 为每次扫描的均值。计算下一帧与 BUSY 等待重叠，不能直接相加。像素次数为所有计时扫描中非中性指令的像素数之和。

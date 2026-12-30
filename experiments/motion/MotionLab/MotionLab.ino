@@ -306,7 +306,10 @@ void setup() {
     if(Serial.available()) {
       String s=Serial.readStringUntil('\n');
       s.trim();
-      if(s=="VIDEO" || s=="DARK") {lab::playFilm(s=="DARK");return;}
+      if(s=="VIDEO" || s=="DARK" || s=="DARK4") {
+        lab::playFilm(s=="DARK4"?4:s=="DARK"?3:5);
+        return;
+      }
       extra=(s=="EXTRA");
       if(extra || s=="RUN") break;
     }

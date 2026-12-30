@@ -1,9 +1,10 @@
 // Included within namespace lab. Input: 1..120 packed 800x480 frames in PSRAM.
 // Parallel two-bit counters track the commanded drive, eight pixels per byte.
-static void filmPlan(const uint8_t *image,uint8_t *lo,uint8_t *hi) {
+static void filmPlan(const uint8_t *image,uint8_t *lo,uint8_t *hi,bool two=false) {
   for(int i=0;i<plane;i++) {
     const uint8_t a=lo[i], b=hi[i], wanted=image?image[i]:0;
-    const uint8_t black=wanted & ~(a & b);
+    // From zero, stop at binary 10 in the faster dark mode to shorten reversals.
+    const uint8_t black=wanted & ~(two?b:(a & b));
     const uint8_t whitePulse=~wanted & (a | b);
     oldBits[i]=whitePulse;
     newBits[i]=black;
@@ -12,13 +13,13 @@ static void filmPlan(const uint8_t *image,uint8_t *lo,uint8_t *hi) {
   }
 }
 
-static void playFilm(bool dark) {
-  Serial.println(dark?"DARK 2000000":"VIDEO 2000000");
+static void playFilm(int fps) {
+  Serial.printf("%s 2000000\n",fps==4?"DARK4":fps==3?"DARK":"VIDEO");
   Serial.flush();
   Serial.updateBaudRate(2000000);
   Serial.setTimeout(6000);
   int count=Serial.readStringUntil('\n').toInt();
-  if(count<1 || count>(dark?72:120)) {Serial.println("FAIL length");return;}
+  if(count<1 || count>fps*24) {Serial.println("FAIL length");return;}
   size_t len=size_t(count)*plane;
   uint8_t *movie=(uint8_t*)ps_malloc(len+2*plane);
   if(!movie) {Serial.println("FAIL memory");return;}
@@ -39,9 +40,9 @@ static void playFilm(bool dark) {
   white();
   if(failed || !speed(20)) {Serial.println("FAIL init");free(movie);return;}
   Serial.printf("START %d\n",count);
-  beginBW(true,dark?5:1);
-  filmPlan(movie,lo,hi);
-  const uint32_t period=dark?333333:200000, start=micros();
+  beginBW(true,fps==5?1:5);
+  filmPlan(movie,lo,hi,fps==4);
+  const uint32_t period=1000000u/fps, start=micros();
   uint32_t busy=0,tx=0,late=0,longest=0;
   int shown=0;
   for(int frame=0;frame<count && !failed;frame++) {
@@ -49,7 +50,7 @@ static void playFilm(bool dark) {
     upload(true);
     tx+=micros()-t;
     uint32_t edge=trigger();
-    if(frame+1<count) filmPlan(movie+(frame+1)*plane,lo,hi);
+    if(frame+1<count) filmPlan(movie+(frame+1)*plane,lo,hi,fps==4);
     ready(800);
     uint32_t wait=micros()-edge;
     if(failed || wait<8000) {failed=true;break;}
