@@ -6,6 +6,8 @@ root = Path(__file__).resolve().parent
 source = (root / 'MotionLab/MotionLab.ino').read_text(encoding='utf-8')
 dma = source[source.index("constexpr int chunk="):source.index("static void cmd(")]
 part=source[source.index('struct Test {'):source.index('static void run(')]
+film = (root / 'MotionLab/film.h').read_text(encoding='utf-8')
+film = film[film.index('static void filmPlan('):film.index('static void playFilm(')]
 src="""#include <cassert>
 #include <cstring>
 #include <cstdint>
@@ -21,8 +23,25 @@ static void sendBlock(const uint8_t *p,int n) {
   assert(n>0 && n<=4092);
   sent.insert(sent.end(),p,p+n);
 }
-"""+dma+part+r"""
+"""+dma+part+film+r"""
 int main(){
+ static uint8_t lo[plane],hi[plane],image[plane],oldL[plane],oldH[plane];
+ for (int i=0;i<plane;i++) {lo[i]=uint8_t(i);hi[i]=uint8_t(i>>8);}
+ for(int t=0;t<12;t++) {
+   for(int i=0;i<plane;i++) image[i]=uint8_t(i*37+t*11);
+   memcpy(oldL,lo,plane); memcpy(oldH,hi,plane);
+   filmPlan(t<8?image:nullptr,lo,hi);
+   for(int i=0;i<plane;i++)for(int mask=1;mask<256;mask<<=1){
+     int a=!!(oldL[i]&mask)+2*!!(oldH[i]&mask);
+     int b=!!(lo[i]&mask)+2*!!(hi[i]&mask);
+     int target=t<8 && (image[i]&mask)?3:0;
+     assert(!!(newBits[i]&mask)==(a<target));
+     assert(!!(oldBits[i]&mask)==(a>target));
+     assert(b==a+(a<target)-(a>target));
+     if(t==11)assert(!b && !oldBits[i] && !newBits[i]);
+   }
+ }
+ puts("PASS film masks and neutral cleanup");
  for(int size: {1,9,42,3999,4000,4001,4320,48000}) {
    std::vector<uint8_t> src(size);
    for(int i=0;i<size;i++) src[i]=uint8_t(i);

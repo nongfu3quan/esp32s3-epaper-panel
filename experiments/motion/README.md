@@ -1,6 +1,6 @@
 # ESP32-S3 墨水屏短片实验
 
-本目录的独立 Arduino 草图用于 800×480 黑白红屏和本项目的 UC8179 驱动接线。它只读取程序中内置的黑白帧，不挂载 SD 卡，不读写网络配置。正式相框的编译入口和控制台均保持原样。
+本目录的独立 Arduino 草图用于 800×480 黑白红屏和本项目的 UC8179 驱动接线。它支持内置测试帧和串口传入的黑白短片，不挂载 SD 卡，不读写网络配置。正式相框的编译入口和控制台均保持原样。
 
 ## 操作
 
@@ -14,7 +14,26 @@ python experiments/motion/check_motion.py
 arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom14 --jobs 5 experiments/motion/MotionLab
 ```
 
-## 实测
+## 播放真实视频
+
+电脑需要 FFmpeg、Python 3、NumPy 和 pyserial。刷入上述实验草图，关闭串口监视器，把示例中的文件名和端口换成本机值。
+
+```powershell
+python -m pip install numpy pyserial
+python experiments/motion/film.py express.mp4 --start 27 --seconds 24 --port COM5
+```
+
+省略 `--port` 可只做转换，添加 `--save train.raw` 可保存到新文件。电脑端忽略音轨，按每秒 5 帧居中裁切、锐化、统一对比度，再用有序抖动和前帧阈值偏移减少闪动。输出每帧 48,000 字节，逐行高位在前，1 表示黑。最多 24 秒。脚本自动发送 `VIDEO`，切换至 2,000,000 波特，分块传入 PSRAM。校验一致后才开始清屏和播放。板上无需解码 MP4。前后各需约 26 秒清屏，等到 `Playback finished and cleared` 后再恢复正式固件。重试前复位。
+
+实机使用[美国国会图书馆的 New Black Diamond Express](https://www.loc.gov/item/00694259/) 从第 27 秒开始的 120 帧。SPI 20 MHz，每像素两位计数，累计最多三个同方向脉冲。下列时间只统计播放段，包含定时等待，排除传输、归零和全刷。
+
+```text
+RESULT frames=120 us=24000425 late=0 busy=14641857 peak=122433 tx=4678445
+```
+
+120 帧均在 200 ms 期限内完成。平均每帧传输 39.0 ms，触发至就绪约 122.0 ms，含下一帧计算。串口统计不能判断墨粒是否完全到位或纸面拖影程度。
+
+## 内置动画实测
 
 每组将 12 帧小球按 0～11、10～0 的顺序播放，共 23 帧。组间断电并用正常波形重写白底和编号。计时从该组快速模式初始化到最后一帧 BUSY 释放，包含传输与运算，不含组号、结束时的归零扫描、断电和清屏。[原始计时汇总](results.csv) 中，`tx_ms`、`busy_ms`、`plan_ms` 为每次扫描的均值。计算下一帧与 BUSY 等待重叠，不能直接相加。像素次数为所有计时扫描中非中性指令的像素数之和。
 

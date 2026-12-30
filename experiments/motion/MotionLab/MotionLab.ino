@@ -286,9 +286,11 @@ static bool init() {
   newBits=(uint8_t*)heap_caps_malloc(plane,MALLOC_CAP_DMA|MALLOC_CAP_INTERNAL);
   return oldBits && newBits && spi_bus_initialize(SPI2_HOST,&cfg,SPI_DMA_CH_AUTO)==ESP_OK && speed(10);
 }
+#include "film.h"
 } // namespace lab
 
 void setup() {
+  Serial.setRxBufferSize(8192);
   Serial.begin(115200);
   if(!lab::init()) {Serial.println("FAIL init");return;}
   Serial.println("MOTION READY");
@@ -299,6 +301,7 @@ void setup() {
     if(Serial.available()) {
       String s=Serial.readStringUntil('\n');
       s.trim();
+      if(s=="VIDEO") {lab::playFilm();return;}
       extra=(s=="EXTRA");
       if(extra || s=="RUN") break;
     }
