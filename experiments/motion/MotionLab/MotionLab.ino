@@ -120,7 +120,12 @@ static void beginBW(bool full,int phases,bool quickClock=false) {
     if(k<5) {
       // 10 = white drive, 01 = black drive. 00 and 11 are neutral.
       const uint8_t v=k==2?0x20:k==3?0x40:0;
-      if(phases==0) {
+      if(phases==5) {
+        // Longer symmetric drive for low-contrast video, unchanged voltage.
+        lut[0]=k==2?0x80:v;
+        lut[1]=5;
+        lut[5]=1;
+      } else if(phases==0) {
         const uint8_t standard[]={v,3,5,0,0,2, v,5,5,0,0,1,
                                   0,5,5,0,0,1, v,5,5,0,0,3};
         memcpy(lut,standard,sizeof standard);
@@ -301,7 +306,7 @@ void setup() {
     if(Serial.available()) {
       String s=Serial.readStringUntil('\n');
       s.trim();
-      if(s=="VIDEO") {lab::playFilm();return;}
+      if(s=="VIDEO" || s=="DARK") {lab::playFilm(s=="DARK");return;}
       extra=(s=="EXTRA");
       if(extra || s=="RUN") break;
     }

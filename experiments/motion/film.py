@@ -7,18 +7,24 @@ import time
 import numpy as np
 
 
-def convert(file, start, seconds):
+def convert(file, start, seconds, dark=False, silhouette=False):
+    fps = 3 if dark else 5
     if not (0 < seconds <= 24 and start >= 0):
         raise ValueError('Use 1..24 seconds, nonnegative start')
+    fit = ('scale=800:480:force_original_aspect_ratio=decrease:flags=lanczos,'
+           'pad=800:480:(ow-iw)/2:(oh-ih)/2:white,format=gray' if silhouette else
+           'scale=800:480:force_original_aspect_ratio=increase:flags=lanczos,'
+           'crop=800:480,format=gray,unsharp=7:7:1.2')
     video = subprocess.check_output([
         'ffmpeg', '-v', 'error', '-nostdin', '-ss', str(start), '-i', str(file),
         '-t', str(seconds), '-an', '-vf',
-        'fps=5,scale=800:480:force_original_aspect_ratio=increase:flags=lanczos,'
-        'crop=800:480,format=gray,unsharp=7:7:1.2',
-        '-frames:v', str(seconds*5), '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
+        f'fps={fps},{fit}',
+        '-frames:v', str(seconds*fps), '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])
     src = np.frombuffer(video, dtype=np.uint8).reshape(-1, 480, 800)
     if not 1 <= len(src) <= 120:
         raise ValueError('Expected 1..120 frames')
+    if silhouette:
+        return np.packbits(src < 128, bitorder='big').tobytes()
     # Lock contrast across the clip to avoid brightness pumping.
     low, high = np.percentile(src[:, ::4, ::4], [3, 93])
     bayer = np.array([[0,8,2,10], [12,4,14,6], [3,11,1,9], [15,7,13,5]])
@@ -27,16 +33,18 @@ def convert(file, start, seconds):
     data = bytearray()
     for frame in src:
         gray = np.clip((frame.astype(np.float32)-low) / max(48,high-low), 0, 1)
-        black = np.sqrt(gray) < threshold + prev
+        tone = gray ** .72 if dark else np.sqrt(gray)
+        black = tone < threshold + prev
         data.extend(np.packbits(black, bitorder='big').tobytes())
         prev = np.where(black, .035, -.035)
     return bytes(data)
 
 
-def transfer(port, data):
+def transfer(port, data, dark=False):
+    mode = b"DARK" if dark else b"VIDEO"
     import serial
     count, tail = divmod(len(data), 48000)
-    if tail or not 1 <= count <= 120:
+    if tail or not 1 <= count <= (72 if dark else 120):
         raise ValueError('Invalid movie size')
     digest = 2166136261
     for byte in data:
@@ -48,8 +56,8 @@ def transfer(port, data):
                 raise RuntimeError((msg, got))
         time.sleep(1.8)
         s.reset_input_buffer()
-        s.write(b'VIDEO\n')
-        expect(b'VIDEO 2000000')
+        s.write(mode + b'\n')
+        expect(mode + b' 2000000')
         s.baudrate = 2000000
         time.sleep(.25)
         s.write(f'{count}\n'.encode())
@@ -82,11 +90,13 @@ if __name__ == '__main__':
     ap.add_argument('--seconds', type=int, default=24)
     ap.add_argument('--port', help='Board with MotionLab loaded, e.g. COM5')
     ap.add_argument('--save', type=Path, help='Write packed frames to a new file')
+    ap.add_argument('--dark', action='store_true', help='3 fps with deeper shadows and longer drive pulses')
+    ap.add_argument('--silhouette', action='store_true', help='Fit whole image and threshold without dithering')
     args = ap.parse_args()
-    frames = convert(args.file, args.start, args.seconds)
+    frames = convert(args.file, args.start, args.seconds, args.dark, args.silhouette)
     print(len(frames)//48000, 'frames', len(frames), 'bytes', flush=True)
     if args.save:
         with args.save.open('xb') as out:
             out.write(frames)
     if args.port:
-        transfer(args.port, frames)
+        transfer(args.port, frames, args.dark)

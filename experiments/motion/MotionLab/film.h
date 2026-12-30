@@ -12,13 +12,13 @@ static void filmPlan(const uint8_t *image,uint8_t *lo,uint8_t *hi) {
   }
 }
 
-static void playFilm() {
-  Serial.println("VIDEO 2000000");
+static void playFilm(bool dark) {
+  Serial.println(dark?"DARK 2000000":"VIDEO 2000000");
   Serial.flush();
   Serial.updateBaudRate(2000000);
   Serial.setTimeout(6000);
   int count=Serial.readStringUntil('\n').toInt();
-  if(count<1 || count>120) {Serial.println("FAIL length");return;}
+  if(count<1 || count>(dark?72:120)) {Serial.println("FAIL length");return;}
   size_t len=size_t(count)*plane;
   uint8_t *movie=(uint8_t*)ps_malloc(len+2*plane);
   if(!movie) {Serial.println("FAIL memory");return;}
@@ -39,9 +39,9 @@ static void playFilm() {
   white();
   if(failed || !speed(20)) {Serial.println("FAIL init");free(movie);return;}
   Serial.printf("START %d\n",count);
-  beginBW(true,1);
+  beginBW(true,dark?5:1);
   filmPlan(movie,lo,hi);
-  const uint32_t period=200000, start=micros();
+  const uint32_t period=dark?333333:200000, start=micros();
   uint32_t busy=0,tx=0,late=0,longest=0;
   int shown=0;
   for(int frame=0;frame<count && !failed;frame++) {
