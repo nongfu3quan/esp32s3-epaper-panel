@@ -9,7 +9,9 @@ part=source[source.index('struct Test {'):source.index('static void run(')]
 film = (root / 'MotionLab/film.h').read_text(encoding='utf-8')
 film = film[film.index('static void filmPlan('):film.index('static void playFilm(')]
 reel = (root / 'MotionLab/reel.h').read_text(encoding='utf-8')
-reel = reel[:reel.index('static void runReel(')]
+reel = reel[:reel.index('#include "rates.h"')]
+rates = (root / 'MotionLab/rates.h').read_text(encoding='utf-8')
+reel += rates[:rates.index('static uint32_t probeRate(')]
 src="""#include <cassert>
 #include <cstring>
 #include <cstdint>
@@ -27,6 +29,16 @@ static void sendBlock(const uint8_t *p,int n) {
 }
 """+dma+part+film+reel+r"""
 int main(){
+ assert(pulseFor(8,30000,30000)==1);
+ for(int fps=8;fps<=10;fps++){
+   for(int one=65000;one<160000;one+=1000) {
+     int ticks=pulseFor(fps,one,one+40000);
+     assert(ticks>=1 && ticks<=9);
+     assert(ticks==1 || one+(ticks-1)*5000+6000<=1000000/fps);
+     assert(ticks==9 || one+ticks*5000+6000>1000000/fps);
+   }
+ }
+ puts("PASS rate budgets");
  static uint8_t raw[3456],canvas[plane];
  std::vector<uint8_t> packed;
  for(int i=0;i<3456;i++){

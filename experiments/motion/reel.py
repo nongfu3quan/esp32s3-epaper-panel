@@ -22,9 +22,12 @@ def pack(raw):
     return count, data
 
 
-def send(port, raw):
+def send(port, raw, rates=False):
     import serial
     count, data = pack(raw)
+    if rates and (count%24 or count>576):
+        raise ValueError('Rates needs 1..24 whole seconds')
+    command = b'RATES' if rates else b'REEL'
     print('REEL',count,len(data),flush=True)
     digest = 2166136261
     for byte in data:
@@ -41,8 +44,8 @@ def send(port, raw):
         s.rts=False
         time.sleep(1.8)
         s.reset_input_buffer()
-        s.write(b'REEL\n')
-        expect(b'REEL 2000000')
+        s.write(command+b'\n')
+        expect(command+b' 2000000')
         s.baudrate=2000000
         time.sleep(.25)
         s.write(f'{count}\n{len(data)}\n'.encode())
@@ -56,6 +59,24 @@ def send(port, raw):
         s.timeout=60
         expect(b'CLEAR')
         print('Verified, clearing',flush=True)
+        if rates:
+            s.timeout=100
+            def read(prefix):
+                line=s.readline().decode().strip()
+                print(line,flush=True)
+                if not line.startswith(prefix):
+                    raise RuntimeError(f'Expected {prefix}')
+                return line
+            read('PROBE ')
+            for fps in (8,9,10):
+                read(f'RATE {fps} ')
+                line=read(f'MEASURE fps={fps} ')
+                values=dict(v.split('=') for v in line.split()[1:])
+                if int(values['frames'])!=count//24*fps:
+                    raise RuntimeError('Incomplete measurement')
+            expect(b'RATES DONE')
+            print('RATES DONE',flush=True)
+            return
         expect(f'START {count}'.encode())
         print('START',count,flush=True)
         while True:
@@ -75,14 +96,17 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('file',type=Path)
     ap.add_argument('--port')
+    ap.add_argument('--rates',action='store_true',help='Benchmark 8/9/10 FPS on up to 24 seconds')
     args=ap.parse_args()
     pixels=subprocess.check_output(['ffmpeg','-v','error','-nostdin','-i',str(args.file),
         '-an','-vf','fps=24,scale=192:144:force_original_aspect_ratio=decrease,'
         'pad=192:144:(ow-iw)/2:(oh-ih)/2:white,format=gray',
-        '-frames:v','5400','-pix_fmt','gray','-f','rawvideo','-'])
+        '-frames:v','576' if args.rates else '5400','-pix_fmt','gray','-f','rawvideo','-'])
     raw=np.packbits(np.frombuffer(pixels,dtype=np.uint8)<128).tobytes()
+    if args.rates:
+        raw=raw[:len(raw)//(24*FRAME)*(24*FRAME)]
     if args.port:
-        send(args.port,raw)
+        send(args.port,raw,args.rates)
     else:
         count,data=pack(raw)
         print(count,'slots',len(data),'bytes')

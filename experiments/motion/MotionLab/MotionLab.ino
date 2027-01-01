@@ -109,21 +109,22 @@ static void window(bool full) {
   cmd(0x90,full?all:box,9);
 }
 
-static void beginBW(bool full,int phases,bool quickClock=false) {
+static void beginBW(bool full,int phases,bool quickClock=false,int rateTicks=0) {
   resetPanel();
   if(quickClock) reg(0x30,0x06); // same panel clock as the prior near-white test
   cmd(0x91);window(full);
   const uint8_t pwr[]={7,7,63,63},cdi[]={0x10,7};
   reg(0,0x3f);cmd(1,pwr,4);reg(0x82,0x28);cmd(0x50,cdi,2);
+  if(rateTicks) reg(0x30,0x0f);
   for(int k=0;k<6;++k) {
     uint8_t lut[42]={};
     if(k<5) {
       // 10 = white drive, 01 = black drive. 00 and 11 are neutral.
       const uint8_t v=k==2?0x20:k==3?0x40:0;
-      if(phases==5) {
+      if(rateTicks || phases==5) {
         // Longer symmetric drive for low-contrast video, unchanged voltage.
         lut[0]=k==2?0x80:v;
-        lut[1]=5;
+        lut[1]=rateTicks?rateTicks:5;
         lut[5]=1;
       } else if(phases==0) {
         const uint8_t standard[]={v,3,5,0,0,2, v,5,5,0,0,1,
@@ -307,7 +308,7 @@ void setup() {
     if(Serial.available()) {
       String s=Serial.readStringUntil('\n');
       s.trim();
-      if(s=="REEL") {lab::playReel();return;}
+      if(s=="REEL" || s=="RATES") {lab::playReel(s=="RATES");return;}
       if(s=="VIDEO" || s=="DARK" || s=="DARK4") {
         lab::playFilm(s=="DARK4"?4:s=="DARK"?3:5);
         return;
