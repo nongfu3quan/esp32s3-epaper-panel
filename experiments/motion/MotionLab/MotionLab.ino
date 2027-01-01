@@ -148,7 +148,7 @@ static void upload(bool full) {
 }
 
 // Strong white background and a reference digit outside the moving area.
-static void label(int digit) {
+static void label(int digit,bool margin=false) {
   static const uint8_t segs[]={63,6,91,79,102,109,125,7,127,111};
   static const int rect[][4]={{10,0,50,9},{50,10,59,44},{50,47,59,81},
     {10,82,50,91},{1,47,10,81},{1,10,10,44},{10,41,50,50}};
@@ -158,7 +158,7 @@ static void label(int digit) {
     for(int j=0;j<7;j++) if(segs[value]&(1<<j)) {
       auto &r=rect[j];
       for(int y=r[1];y<r[3];y++) for(int x=r[0];x<r[2];x++) {
-        int px=digit==11?x/4+21-place*18:x+72-place*66;
+        int px=margin?x+10:digit==11?x/4+21-place*18:x+72-place*66;
         int py=digit==11?226+y/4:y+192;
         newBits[py*100+px/8]|=0x80>>(px%8);
       }
@@ -308,7 +308,10 @@ void setup() {
     if(Serial.available()) {
       String s=Serial.readStringUntil('\n');
       s.trim();
-      if(s=="REEL" || s=="RATES") {lab::playReel(s=="RATES");return;}
+      if(s=="REEL" || s=="RATES" || s=="PEAK" || s=="NATIVE" ||
+         (s.length()==5 && s.startsWith("PEAK") && s[4]>='1' && s[4]<='4')) {
+        lab::playReel(s);return;
+      }
       if(s=="VIDEO" || s=="DARK" || s=="DARK4") {
         lab::playFilm(s=="DARK4"?4:s=="DARK"?3:5);
         return;

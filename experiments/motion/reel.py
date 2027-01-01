@@ -22,13 +22,20 @@ def pack(raw):
     return count, data
 
 
-def send(port, raw, rates=False):
+def send(port, raw, rates=False, peak=False, native=False, group=None):
     import serial
     count, data = pack(raw)
-    if rates and (count%24 or count>576):
-        raise ValueError('Rates needs 1..24 whole seconds')
-    command = b'RATES' if rates else b'REEL'
-    print('REEL',count,len(data),flush=True)
+    if group is not None and group not in (1,2,3,4):
+        raise ValueError('Invalid group')
+    if sum((rates,peak,native,group is not None))>1:
+        raise ValueError('Select one benchmark')
+    peak = peak or native or group is not None
+    if (rates or peak) and (count%24 or count>576):
+        raise ValueError('Benchmark needs 1..24 whole seconds')
+    command = b'NATIVE' if native else b'PEAK' if peak else b'RATES' if rates else b'REEL'
+    if group is not None:
+        command += str(group).encode()
+    print(command.decode(),count,len(data),flush=True)
     digest = 2166136261
     for byte in data:
         digest = ((digest ^ byte)*16777619)&0xffffffff
@@ -59,14 +66,30 @@ def send(port, raw, rates=False):
         s.timeout=60
         expect(b'CLEAR')
         print('Verified, clearing',flush=True)
-        if rates:
-            s.timeout=100
+        if rates or peak:
+            s.timeout=150
             def read(prefix):
                 line=s.readline().decode().strip()
                 print(line,flush=True)
                 if not line.startswith(prefix):
                     raise RuntimeError(f'Expected {prefix}')
                 return line
+            if peak:
+                for test,(ticks,limit) in enumerate(((4,4),(3,5),(2,7),(5,3)),1):
+                    if group is not None and group!=test:
+                        continue
+                    header=f'PASS {test} width={192 if native else 640} ticks={ticks} limit={limit}'
+                    expect(header.encode())
+                    print(header,flush=True)
+                    line=read(f'PEAK id={test} ')
+                    info=dict(item.split('=') for item in line.split()[1:])
+                    shown=int(info['frames'])
+                    if int(info['input'])!=count or not 0<=shown<=count:
+                        raise RuntimeError('Invalid measurement')
+                    print(f"{1e6*shown/int(info['us']):.3f} completed FPS",flush=True)
+                expect(command+b' DONE')
+                print(command.decode(),'DONE',flush=True)
+                return
             read('PROBE ')
             for fps in (8,9,10):
                 read(f'RATE {fps} ')
@@ -96,17 +119,22 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('file',type=Path)
     ap.add_argument('--port')
-    ap.add_argument('--rates',action='store_true',help='Benchmark 8/9/10 FPS on up to 24 seconds')
+    modes=ap.add_mutually_exclusive_group()
+    modes.add_argument('--rates',action='store_true',help='Benchmark 8/9/10 FPS on up to 24 seconds')
+    modes.add_argument('--peak',action='store_true',help='Unpaced benchmark on up to 12 seconds')
+    modes.add_argument('--native',action='store_true',help='Same benchmark in a centered 192x144 window')
+    modes.add_argument('--group',type=int,choices=(1,2,3,4),help='Run one 640x480 peak profile')
     args=ap.parse_args()
     pixels=subprocess.check_output(['ffmpeg','-v','error','-nostdin','-i',str(args.file),
         '-an','-vf','fps=24,scale=192:144:force_original_aspect_ratio=decrease,'
         'pad=192:144:(ow-iw)/2:(oh-ih)/2:white,format=gray',
-        '-frames:v','576' if args.rates else '5400','-pix_fmt','gray','-f','rawvideo','-'])
+        '-frames:v','288' if args.peak or args.native or args.group else '576' if args.rates else '5400',
+        '-pix_fmt','gray','-f','rawvideo','-'])
     raw=np.packbits(np.frombuffer(pixels,dtype=np.uint8)<128).tobytes()
-    if args.rates:
+    if args.rates or args.peak or args.native or args.group:
         raw=raw[:len(raw)//(24*FRAME)*(24*FRAME)]
     if args.port:
-        send(args.port,raw,args.rates)
+        send(args.port,raw,args.rates,args.peak,args.native,args.group)
     else:
         count,data=pack(raw)
         print(count,'slots',len(data),'bytes')

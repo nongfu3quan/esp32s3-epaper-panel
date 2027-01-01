@@ -31,7 +31,8 @@ static void scaleReel(const uint8_t *src,uint8_t *dst) {
 
 static uint32_t reelSlot(uint32_t us) {return uint64_t(us)*24/1000000;}
 #include "rates.h"
-static void runReel(uint8_t *buf,size_t len,int count,bool rates) {
+#include "peak.h"
+static void runReel(uint8_t *buf,size_t len,int count,const String &mode) {
   auto offsets=(uint32_t*)ps_malloc((count+1)*sizeof(uint32_t));
   uint8_t *lo=(uint8_t*)ps_calloc(3*plane+3456,1);
   if(!lo || !offsets) {free(lo);free(offsets);Serial.println("FAIL memory");return;}
@@ -48,13 +49,16 @@ static void runReel(uint8_t *buf,size_t len,int count,bool rates) {
   }
   Serial.println("CLEAR");
   white();
-  if(rates) {
+  if(mode!="REEL") {
     offsets[count]=len;
-    runRates(buf,offsets,count,lo,hi,frame,raw);
+    if(mode=="RATES") runRates(buf,offsets,count,lo,hi,frame,raw);
+    else runPeak(buf,offsets,count,lo,hi,frame,raw,mode=="NATIVE",
+                 mode.length()==5 ? mode[4]-'0' : 0);
     free(offsets);free(lo);
     if(!failed && speed(10)) white();
     else failed=true;
-    Serial.println(failed?"FAIL panel":"RATES DONE");
+    if(failed) Serial.println("FAIL panel");
+    else Serial.printf("%s DONE\n",mode.c_str());
     return;
   }
   if(!failed && speed(20)) beginBW(true,1);
@@ -102,14 +106,14 @@ static void runReel(uint8_t *buf,size_t len,int count,bool rates) {
   Serial.println(failed?"FAIL panel":"REEL DONE");
 }
 
-static void playReel(bool rates) {
-  Serial.println(rates?"RATES 2000000":"REEL 2000000");
+static void playReel(const String &mode) {
+  Serial.printf("%s 2000000\n",mode.c_str());
   Serial.flush();
   Serial.updateBaudRate(2000000);
   Serial.setTimeout(6000);
   int count=Serial.readStringUntil('\n').toInt();
   int bytes=Serial.readStringUntil('\n').toInt();
-  if(rates && (count<24 || count>576 || count%24)) {Serial.println("FAIL duration");return;}
+  if(mode!="REEL" && (count<24 || count>576 || count%24)) {Serial.println("FAIL duration");return;}
   if(count<1 || count>5400 || bytes<1 || bytes>6800000) {Serial.println("FAIL size");return;}
   uint8_t *data=(uint8_t*)ps_malloc(bytes);
   if(!data) {Serial.println("FAIL memory");return;}
@@ -123,6 +127,6 @@ static void playReel(bool rates) {
     off+=n;
   }
   Serial.printf("CHECK %08lx\n",(unsigned long)hash);
-  if(Serial.readStringUntil('\n')=="PLAY") runReel(data,bytes,count,rates);
+  if(Serial.readStringUntil('\n')=="PLAY") runReel(data,bytes,count,mode);
   free(data);
 }

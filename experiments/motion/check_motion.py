@@ -12,6 +12,8 @@ reel = (root / 'MotionLab/reel.h').read_text(encoding='utf-8')
 reel = reel[:reel.index('#include "rates.h"')]
 rates = (root / 'MotionLab/rates.h').read_text(encoding='utf-8')
 reel += rates[:rates.index('static uint32_t probeRate(')]
+peak = (root / 'MotionLab/peak.h').read_text(encoding='utf-8')
+reel += peak[:peak.index('static void pushBox(')]
 src="""#include <cassert>
 #include <cstring>
 #include <cstdint>
@@ -29,6 +31,37 @@ static void sendBlock(const uint8_t *p,int n) {
 }
 """+dma+part+film+reel+r"""
 int main(){
+ static uint8_t srcBox[plane];
+ for(int test=0;test<30;test++) {
+   memset(oldBits,0,plane);memset(newBits,0,plane);
+   memset(srcBox,0,plane);
+   if(test==1 || test==3 || test==5) {
+     int corner=test==1?10:test==3?47989:21256;
+     srcBox[corner]=255;
+   }
+   if(test>=7) for(int y=0;y<480;y++)
+     for(int x=10;x<90;x++) if((y*100+x+test)%127==0)srcBox[y*100+x]=uint8_t(y+test);
+   for(int i=0;i<plane;i++) {
+     oldBits[i]=srcBox[i]&85;newBits[i]=srcBox[i]&170;
+   }
+   InkBox box=prepareBox();
+   if(box.bytes()) {
+     assert(box.right<=90 && box.x>=10 && box.y>=0 && box.bottom<=480);
+     assert(box.right-box.x>=2 && box.bottom-box.y>=2);
+     uint8_t w[9];box.windowBytes(w);
+     assert(w[0]*256+w[1]==8*box.x && w[2]*256+w[3]==8*box.right-1);
+     assert(w[4]*256+w[5]==box.y && w[6]*256+w[7]==box.bottom-1 && !w[8]);
+   } else assert(test==0 || test==2 || test==4 || test==6);
+   int j=0;
+   for(int i=0;i<plane;i++) {
+     if(i%100>=box.x && i%100<box.right && i/100>=box.y && i/100<box.bottom) {
+       assert(newBits[j]==(srcBox[i]&170) && oldBits[j]==(srcBox[i]&85));
+       j++;
+     } else assert(!srcBox[i]);
+   }
+   assert(j==box.bytes());
+ }
+ puts("PASS changed windows, edge alignment and packed planes");
  assert(pulseFor(8,30000,30000)==1);
  for(int fps=8;fps<=10;fps++){
    for(int one=65000;one<160000;one+=1000) {
@@ -40,6 +73,43 @@ int main(){
  }
  puts("PASS rate budgets");
  static uint8_t raw[3456],canvas[plane];
+ static uint8_t counters[192*144],whiteMask[3456],blackMask[3456];
+ for(int limit: {3,4,5,7})for(bool small: {false,true}){
+   memset(counters,0,sizeof counters);
+   for(int step=0;step<2*limit+2;step++){
+     memset(raw,255,sizeof raw);
+     bool ink=step<=limit;
+     planPeak(ink?raw:nullptr,counters,limit,whiteMask,blackMask,small);
+     int expected=ink?(step<limit?step+1:limit):(step<2*limit?2*limit-step:0);
+     for(auto c:counters)assert(c==expected);
+     for(int i=0;i<plane;i++){
+       int x=i%100,y=i/100;
+       bool inside=small?(x>=38 && x<62 && y>=168 && y<312):(x>=10 && x<90);
+       assert(oldBits[i]==(inside && !ink && step<=2*limit?255:0));
+       assert(newBits[i]==(inside && step<limit?255:0));
+     }
+   }
+ }
+ // Irregular target changes must cancel earlier pulses before neutral.
+ for(int limit: {3,4,5,7}){
+   int net[8]={};
+   for(int t=0;t<72;t++) {
+     uint8_t target=t<64?uint8_t(t*53+7):0;
+     memset(raw,target,sizeof raw);
+     planPeak(raw,counters,limit,whiteMask,blackMask,false);
+     for(int j=0;j<8;j++){
+       int mask=128>>j;
+       int goal=(target&mask)?limit:0;
+       int delta=(goal>net[j])-(goal<net[j]);
+       assert(bool(blackMask[0]&mask)==(delta>0));
+       assert(bool(whiteMask[0]&mask)==(delta<0));
+       net[j]+=delta;
+       assert(counters[j]==net[j]);
+       if(t==71)assert(!net[j] && !delta);
+     }
+   }
+ }
+ puts("PASS peak drive limits, reversals, saturation and neutral cleanup");
  std::vector<uint8_t> packed;
  for(int i=0;i<3456;i++){
    raw[i]=uint8_t(i);
